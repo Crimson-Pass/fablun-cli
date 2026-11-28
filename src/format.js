@@ -33,6 +33,39 @@ export function formatModelsTable({ source, models }) {
   return `${headerNote}\n\n${renderTable(['MODEL', 'KIND', 'MODES', 'RESOLUTIONS', 'RATE'], rows)}`;
 }
 
+export function formatBalanceSummary(bal) {
+  const currency = bal?.currency || 'USD';
+  const fmt = (micros) => {
+    const val = formatMicrosUsd(Number(micros || 0)) || '$0.00';
+    return currency === 'USD' ? val : `${(Number(micros || 0) / 1_000_000).toFixed(2)} ${currency}`;
+  };
+  const generalMicros =
+    typeof bal?.general_available_micros === 'number'
+      ? bal.general_available_micros
+      : Number(bal?.cash_available_micros || 0) + Number(bal?.plan_available_micros || 0);
+  const h3TrialMicros = Number(bal?.h3_pro_trial_available_micros || 0);
+  const reservedMicros = Number(bal?.reserved_micros || 0);
+  const lines = [
+    `General Balance: ${fmt(generalMicros)} (usable across all 19 video & image models)`,
+  ];
+  if (h3TrialMicros > 0) {
+    const expStr = bal?.h3_pro_trial_expires_at
+      ? ` · expires ${new Date(Number(bal.h3_pro_trial_expires_at) * 1000).toISOString().slice(0, 10)}`
+      : '';
+    lines.push(`H3 Pro Free Credit: ${fmt(h3TrialMicros)} (h3-pro & swap only${expStr})`);
+  } else {
+    lines.push(`H3 Pro Free Credit: ${fmt(0)}`);
+  }
+  if (reservedMicros > 0) {
+    lines.push(`Reserved (active):  ${fmt(reservedMicros)}`);
+  }
+  if (bal?.is_free_tier) {
+    lines.push(`Tier:            Free starter tier (T3 · 1 concurrent; first top-up unlocks all 19 models & T2)`);
+  }
+  lines.push(`Top Up ($5+):    ${bal?.topup_url || 'https://fablun.com/topup'}`);
+  return lines.join('\n');
+}
+
 export function formatTaskSummary(task) {
   const lines = [
     `Task:    ${task.id}`,
@@ -92,14 +125,16 @@ USAGE:
   fablun <command> [options]
 
 COMMANDS:
+  init [--no-skill]           One-step setup: browser login + install Fablun Agent Skill
   login [--no-browser] [--key <key>]
                               Sign in via browser (Google/GitHub) or save an API key
+  whoami [--live]             Show active auth status (and live balance with --live)
   logout                      Remove saved API key
-  auth status                 Show active API key source and base URL
 
+  balance                     Show live USD cash balance & H3 Pro free credit
   models [--kind video|image] List available models, modes, and USD rates
   quote <model> [options]     Estimate USD cost before generating
-  limits                      Show account RPM and concurrency limits
+  limits                      Show account RPM, concurrency limits, and balance
 
   upload <file>               Upload local MP4 (<=50MB) or image (<=12MB) for a 2h HTTPS URL
   upload delete <upload_id>   Delete a temporary upload immediately
@@ -118,8 +153,8 @@ COMMANDS:
   mcp                         Start lightweight stdio MCP server (6 tools)
 
 KEY EXAMPLES:
-  # 1. One-step browser sign-in (works for both CLI and MCP)
-  fablun login
+  # 1. One-step onboarding (login + Agent Skill)
+  npx -y fablun init
 
   # 2. H3 Pro Object Swap from local files ($0.025/s, ~$0.125 per 5s clip)
   fablun swap --mode object \\

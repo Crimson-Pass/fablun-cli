@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import { FablunApiError, FablunClient } from './client.js';
 import {
@@ -10,6 +11,7 @@ import {
   saveConfigFile,
 } from './config.js';
 import {
+  formatBalanceSummary,
   formatHelp,
   formatModelsTable,
   formatQuoteSummary,
@@ -31,8 +33,12 @@ const BOOLEAN_FLAGS = new Set([
   'no-audio',
   'audio',
   'offline',
+  'browser',
   'no-browser',
   'no-cache',
+  'live',
+  'force',
+  'no-skill',
 ]);
 
 const MULTI_FLAGS = new Set(['ref', 'video']);
@@ -113,6 +119,24 @@ function defaultSleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+function defaultInstallSkill() {
+  const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
+  const res = spawnSync(npxBin, ['-y', 'skills', 'add', 'Crimson-Pass/fablun-cli'], {
+    stdio: 'inherit',
+  });
+  return res.status === 0;
+}
+
+async function fetchBalanceBestEffort(apiKey, baseUrl, fetchImpl) {
+  if (!apiKey) return null;
+  try {
+    const c = new FablunClient({ apiKey, baseUrl, fetchImpl, maxRetries: 0 });
+    return await c.getBalance();
+  } catch {
+    return null;
+  }
+}
+
 async function handleLogin({
   flags,
   positionalKey,
@@ -124,6 +148,7 @@ async function handleLogin({
   openBrowserImpl,
   sleepImpl,
 }) {
+  const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
   const directKey = String(flags.key || flags['api-key'] || positionalKey || '').trim();
   if (directKey) {
     const updates = { api_key: directKey };
@@ -134,8 +159,7 @@ async function handleLogin({
     return 0;
   }
 
-  // RFC 8628 Browser Device Authorization Flow
-  const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
+  // RFC 8628 Browser Device Authorization Flow (no stdin input required)
   const client = new FablunClient({ apiKey: '', baseUrl, fetchImpl });
   const deviceName = String(flags.device || os.hostname() || 'CLI').trim().slice(0, 48);
   const started = await client.startCliAuth({ deviceName });
@@ -145,7 +169,7 @@ async function handleLogin({
   const opened = shouldOpen ? openBrowserImpl(url) : false;
 
   writeErr('');
-  writeErr(`  Fablun CLI Login (new Google/GitHub sign-ins include $1.00 free H3 Pro credit)`);
+  writeErr('  Fablun CLI Login (new Google/GitHub sign-ins include $1.00 free H3 Pro credit)');
   writeErr(`  Verification code:  ${started.user_code}`);
   writeErr(`  Authorize URL:      ${url}`);
   writeErr(
@@ -169,6 +193,7 @@ async function handleLogin({
       const updates = { api_key: polled.api_key };
       if (flags['base-url']) updates.base_url = flags['base-url'];
       saveConfigFile(updates, configPath);
+      const balance = await fetchBalanceBestEffort(polled.api_key, baseUrl, fetchImpl);
       const result = {
         saved: true,
         method: 'browser_device_flow',
@@ -177,6 +202,7 @@ async function handleLogin({
         key_id: polled.key_id || null,
         key_name: polled.key_name || null,
         account: polled.account || null,
+        balance,
       };
       if (asJson) {
         writeOut(JSON.stringify(result, null, 2));
@@ -184,6 +210,10 @@ async function handleLogin({
         const who = polled.account?.email || polled.account?.name || 'Fablun account';
         writeOut(`Signed in as ${who}`);
         writeOut(`Saved dedicated CLI key (${polled.key_name || result.key}) to ${configPath}`);
+        if (balance) {
+          writeOut('');
+          writeOut(formatBalanceSummary(balance));
+        }
         writeOut('Both `fablun` CLI and `fablun mcp` now use this credential automatically.');
       }
       return 0;
@@ -199,6 +229,35 @@ async function handleLogin({
   throw new Error('Timed out waiting for browser approval. Run `fablun login` again.');
 }
 
+async function handleWhoami({ flags, asJson, configPath, fetchImpl, writeOut }) {
+  const { apiKey, source } = resolveApiKey(flags['api-key'], configPath);
+  const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
+  const balance = flags.live && apiKey ? await fetchBalanceBestEffort(apiKey, baseUrl, fetchImpl) : null;
+  const result = {
+    authenticated: Boolean(apiKey),
+    key: maskApiKey(apiKey),
+    source,
+    base_url: baseUrl,
+    config_path: configPath,
+    ...(balance ? { balance } : {}),
+  };
+  if (asJson) {
+    writeOut(JSON.stringify(result, null, 2));
+  } else {
+    const lines = [
+      `Authenticated: ${result.authenticated ? 'yes' : 'no'}`,
+      `API Key:       ${result.key} (${result.source})`,
+      `Base URL:      ${result.base_url}`,
+      `Config File:   ${result.config_path}`,
+    ];
+    if (balance) {
+      lines.push('', formatBalanceSummary(balance));
+    }
+    writeOut(lines.join('\n'));
+  }
+  return 0;
+}
+
 export async function runCli(
   argv,
   {
@@ -208,6 +267,7 @@ export async function runCli(
     fetchImpl = fetch,
     openBrowserImpl = openBrowser,
     sleepImpl = defaultSleep,
+    installSkillImpl = defaultInstallSkill,
   } = {},
 ) {
   const writeOut = (text) => stdout.write(`${text}\n`);
@@ -242,6 +302,51 @@ export async function runCli(
       return 0;
     }
 
+    if (cmd === 'init') {
+      const { apiKey } = resolveApiKey(flags['api-key'], configPath);
+      let loggedIn = Boolean(apiKey);
+      if (!loggedIn || flags.force) {
+        const loginCode = await handleLogin({
+          flags,
+          positionalKey: '',
+          asJson: false,
+          configPath,
+          fetchImpl,
+          writeOut: (t) => (asJson ? writeErr(t) : writeOut(t)),
+          writeErr,
+          openBrowserImpl,
+          sleepImpl,
+        });
+        if (loginCode !== 0) return loginCode;
+        loggedIn = true;
+      } else if (!asJson) {
+        writeOut(`Already authenticated (${maskApiKey(apiKey)}). Pass --force to re-authenticate.`);
+      }
+
+      let skillInstalled = false;
+      if (!flags['no-skill']) {
+        if (!asJson) writeErr('Installing Fablun Agent Skill via `npx -y skills add Crimson-Pass/fablun-cli`...');
+        skillInstalled = Boolean(installSkillImpl());
+        if (!skillInstalled && !asJson) {
+          writeErr('Could not auto-install skill. Run manually: npx skills add Crimson-Pass/fablun-cli');
+        }
+      }
+
+      const summary = {
+        initialized: true,
+        authenticated: loggedIn,
+        skill_installed: skillInstalled,
+        config_path: configPath,
+      };
+      if (asJson) {
+        writeOut(JSON.stringify(summary, null, 2));
+      } else {
+        writeOut('');
+        writeOut('Fablun is ready! Try: fablun swap --mode object --video ./clip.mp4 --ref ./product.png -o swapped.mp4');
+      }
+      return 0;
+    }
+
     if (cmd === 'login') {
       return await handleLogin({
         flags,
@@ -254,6 +359,10 @@ export async function runCli(
         openBrowserImpl,
         sleepImpl,
       });
+    }
+
+    if (cmd === 'whoami') {
+      return await handleWhoami({ flags, asJson, configPath, fetchImpl, writeOut });
     }
 
     if (cmd === 'logout') {
@@ -284,34 +393,19 @@ export async function runCli(
         writeOut(asJson ? JSON.stringify(result, null, 2) : `Removed saved API key from ${configPath}`);
         return 0;
       }
-      if (sub === 'status') {
-        const { apiKey, source } = resolveApiKey(flags['api-key'], configPath);
-        const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
-        const result = {
-          authenticated: Boolean(apiKey),
-          key: maskApiKey(apiKey),
-          source,
-          base_url: baseUrl,
-          config_path: configPath,
-        };
-        if (asJson) {
-          writeOut(JSON.stringify(result, null, 2));
-        } else {
-          writeOut(
-            [
-              `Authenticated: ${result.authenticated ? 'yes' : 'no'}`,
-              `API Key:       ${result.key} (${result.source})`,
-              `Base URL:      ${result.base_url}`,
-              `Config File:   ${result.config_path}`,
-            ].join('\n'),
-          );
-        }
-        return 0;
+      if (sub === 'status' || sub === 'whoami') {
+        return await handleWhoami({ flags, asJson, configPath, fetchImpl, writeOut });
       }
-      throw new Error(`Unknown auth subcommand "${sub}". Use login, status, or logout.`);
+      throw new Error(`Unknown auth subcommand "${sub}". Use login, status, whoami, or logout.`);
     }
 
     const client = makeClient(flags, configPath, fetchImpl);
+
+    if (cmd === 'balance') {
+      const bal = await client.getBalance();
+      writeOut(asJson ? JSON.stringify(bal, null, 2) : formatBalanceSummary(bal));
+      return 0;
+    }
 
     if (cmd === 'upload') {
       if (positionals[1] === 'delete' || positionals[1] === 'rm') {
@@ -353,14 +447,16 @@ export async function runCli(
       if (asJson) {
         writeOut(JSON.stringify(res, null, 2));
       } else {
-        writeOut(
-          [
-            `RPM Limit:       ${res.requests_per_minute}`,
-            `Max Concurrent:  ${res.max_concurrent_tasks}`,
-            `Max Queued:      ${res.max_queued_tasks}`,
-            `Running / Queue: ${res.running_tasks} / ${res.queued_tasks}`,
-          ].join('\n'),
-        );
+        const lines = [
+          `RPM Limit:       ${res.requests_per_minute}`,
+          `Max Concurrent:  ${res.max_concurrent_tasks}`,
+          `Max Queued:      ${res.max_queued_tasks}`,
+          `Running / Queue: ${res.running_tasks} / ${res.queued_tasks}`,
+        ];
+        if (res.balance) {
+          lines.push('', formatBalanceSummary(res.balance));
+        }
+        writeOut(lines.join('\n'));
       }
       return 0;
     }
@@ -578,11 +674,25 @@ export async function runCli(
     if (asJson) {
       const payload =
         err instanceof FablunApiError
-          ? { error: { code: err.code, message: err.message, status: err.status, request_id: err.requestId } }
+          ? {
+              error: {
+                code: err.code,
+                message: err.message,
+                status: err.status,
+                request_id: err.requestId,
+                retryable: err.retryable,
+                ...(err.topupUrl ? { topup_url: err.topupUrl } : {}),
+                ...(err.freeCreditScope ? { free_credit_scope: err.freeCreditScope } : {}),
+              },
+            }
           : { error: { code: 'cli_error', message: err.message } };
       writeOut(JSON.stringify(payload, null, 2));
     } else if (err instanceof FablunApiError) {
       writeErr(`Error (${err.status || err.code}): ${err.message}${err.requestId ? ` [request_id=${err.requestId}]` : ''}`);
+      if (err.status === 402 && err.topupUrl) {
+        writeErr(`Top up ($5+, no subscription): ${err.topupUrl}`);
+        writeErr('Check remaining balance anytime with `fablun balance`.');
+      }
     } else {
       writeErr(`Error: ${err.message}`);
     }

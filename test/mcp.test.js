@@ -125,3 +125,27 @@ test('runMcpServer processes newline-delimited stdio stream cleanly', async () =
   const parsed = JSON.parse(lines[1].result.content[0].text);
   assert.ok(parsed.models.every((m) => m.kind === 'video'));
 });
+
+test('MCP tools return structured topup_url and retryable=false on 402', async () => {
+  const client = new FablunClient({
+    apiKey: 'test-key',
+    baseUrl: 'https://fablun.com',
+    fetchImpl: async () =>
+      new Response(JSON.stringify({ error: { code: 'QuotaExceeded', message: 'Insufficient balance.' } }), {
+        status: 402,
+        headers: { 'content-type': 'application/json' },
+      }),
+  });
+  const res = await processMcpMessage(client, {
+    jsonrpc: '2.0',
+    id: 9,
+    method: 'tools/call',
+    params: { name: 'fablun_generate', arguments: { model: 'magi-2', prompt: 'test' } },
+  });
+  assert.equal(res.result.isError, true);
+  const detail = JSON.parse(res.result.content[0].text);
+  assert.equal(detail.status, 402);
+  assert.equal(detail.retryable, false);
+  assert.equal(detail.topup_url, 'https://fablun.com/topup');
+  assert.equal(detail.free_credit_scope, 'h3-pro');
+});

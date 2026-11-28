@@ -36,7 +36,19 @@ export function normalizeSwapMode(mode) {
 }
 
 export class FablunApiError extends Error {
-  constructor(message, { status = 0, code = 'api_error', requestId = '', retryAfter = null, body = null } = {}) {
+  constructor(
+    message,
+    {
+      status = 0,
+      code = 'api_error',
+      requestId = '',
+      retryAfter = null,
+      body = null,
+      retryable = null,
+      topupUrl = null,
+      freeCreditScope = null,
+    } = {},
+  ) {
     super(message);
     this.name = 'FablunApiError';
     this.status = status;
@@ -44,6 +56,9 @@ export class FablunApiError extends Error {
     this.requestId = requestId;
     this.retryAfter = retryAfter;
     this.body = body;
+    this.retryable = retryable !== null ? Boolean(retryable) : status === 429 || status === 502 || status === 503;
+    this.topupUrl = topupUrl;
+    this.freeCreditScope = freeCreditScope;
   }
 }
 
@@ -159,18 +174,27 @@ export class FablunClient {
 
       if (!res.ok) {
         const errObj = json?.error || json || {};
-        const message =
+        let message =
           errObj.message ||
           errObj.detail ||
           (text ? text.slice(0, 300) : `HTTP ${res.status} ${res.statusText}`);
         const code = errObj.code || `http_${res.status}`;
         const requestId = errObj.request_id || res.headers?.get?.('x-request-id') || '';
+        const isBilling402 = res.status === 402;
+        const topupUrl = isBilling402 ? `${this.baseUrl}/topup` : null;
+        const freeCreditScope = isBilling402 ? 'h3-pro' : null;
+        if (isBilling402 && !apiPath.includes('/contents/generations/')) {
+          message += ` (Note: $1.00 free signup credit is for h3-pro only; top up from $5 at ${topupUrl} to unlock all models.)`;
+        }
         throw new FablunApiError(message, {
           status: res.status,
           code,
           requestId,
           retryAfter,
           body: json,
+          retryable: res.status === 429 || res.status === 502 || res.status === 503,
+          topupUrl,
+          freeCreditScope,
         });
       }
 
@@ -252,12 +276,16 @@ export class FablunClient {
           (text ? text.slice(0, 300) : `HTTP ${res.status} ${res.statusText}`);
         const code = errObj.code || `http_${res.status}`;
         const requestId = errObj.request_id || res.headers?.get?.('x-request-id') || '';
+        const isBilling402 = res.status === 402;
         throw new FablunApiError(message, {
           status: res.status,
           code,
           requestId,
           retryAfter,
           body: json,
+          retryable: res.status === 429 || res.status === 502 || res.status === 503,
+          topupUrl: isBilling402 ? `${this.baseUrl}/topup` : null,
+          freeCreditScope: isBilling402 ? 'h3-pro' : null,
         });
       }
 
@@ -290,6 +318,18 @@ export class FablunClient {
 
   async getLimits() {
     return this.request('GET', '/api/v3/limits');
+  }
+
+  async getBalance() {
+    try {
+      return await this.request('GET', '/api/v3/balance');
+    } catch (err) {
+      if (err instanceof FablunApiError && err.status === 404) {
+        const lim = await this.getLimits();
+        if (lim?.balance) return { object: 'balance', ...lim.balance };
+      }
+      throw err;
+    }
   }
 
   async listModels({ kind = null, live = true } = {}) {

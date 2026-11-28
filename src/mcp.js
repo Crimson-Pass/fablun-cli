@@ -259,7 +259,15 @@ export async function processMcpMessage(client, msg) {
     } catch (err) {
       const detail =
         err instanceof FablunApiError
-          ? { error: err.code, message: err.message, status: err.status, request_id: err.requestId }
+          ? {
+              error: err.code,
+              message: err.message,
+              status: err.status,
+              request_id: err.requestId,
+              retryable: err.retryable,
+              ...(err.topupUrl ? { topup_url: err.topupUrl } : {}),
+              ...(err.freeCreditScope ? { free_credit_scope: err.freeCreditScope } : {}),
+            }
           : { error: 'tool_error', message: err.message };
       return {
         jsonrpc: '2.0',

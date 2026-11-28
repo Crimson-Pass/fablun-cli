@@ -2,7 +2,7 @@
 
 Official zero-dependency **CLI**, **Agent Skill (`SKILL.md`)**, and **lightweight MCP server** for [Fablun](https://fablun.com) — one API key & shared USD balance for **H3 Pro Object & Character Video Swap (`$0.025/s`)** plus **19 live frontier video & image models** (MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, FLUX 3, GPT Image 2, Nano Banana).
 
-> **Try free:** Run `fablun login` (or sign in with Google/GitHub at [fablun.com/console](https://fablun.com/console)) to claim **$1.00 free H3 Pro credit** (~8 free 5s swaps, no card required). Pay-as-you-go starts from `$5`, no monthly subscription, 100% auto-refund on failed or cancelled jobs.
+> **Try free:** Run `npx -y fablun init` (or `fablun login`) with Google or GitHub to claim **$1.00 free H3 Pro credit** (~8 free 5s swaps, no card required). Top up pay-as-you-go from `$5` at [fablun.com/topup](https://fablun.com/topup) to unlock all 19 models — no monthly subscription, 100% auto-refund on failed or cancelled jobs.
 
 ---
 
@@ -11,6 +11,10 @@ Official zero-dependency **CLI**, **Agent Skill (`SKILL.md`)**, and **lightweigh
 Give your AI coding agent native video swapping & generation without bloating its context window:
 
 ```bash
+# Option A: One-step onboarding (browser login + install Agent Skill)
+npx -y fablun init
+
+# Option B: Install the Agent Skill directly (agent triggers browser login on first use)
 npx skills add Crimson-Pass/fablun-cli
 ```
 
@@ -31,7 +35,7 @@ npx fablun --help
 npm i -g fablun
 ```
 
-### One-Step Browser Login (Works for Both CLI & MCP)
+### One-Step Browser Login & Balance Check (Works for Both CLI & MCP)
 
 ```bash
 # Opens browser for Google/GitHub sign-in & mints a dedicated revocable CLI key
@@ -40,9 +44,12 @@ fablun login
 # Headless / SSH environments
 fablun login --no-browser
 
+# Check active auth & live USD / H3 Pro free credit balance
+fablun whoami --live
+fablun balance
+
 # Or use an existing API key directly in CI/CD
 export FABLUN_API_KEY="sk-fablun-..."
-# or save explicitly:
 fablun login --key "sk-fablun-..."
 ```
 

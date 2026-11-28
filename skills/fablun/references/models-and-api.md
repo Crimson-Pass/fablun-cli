@@ -47,11 +47,12 @@ Custom User-Agent recommended (e.g. `fablun-cli/0.2.0`).
 | CLI Browser Auth (RFC 8628) | `POST /api/v3/cli-auth/start` | `POST /api/v3/cli-auth/poll` | User approves at `/cli/auth?code=XXXX-XXXX` | One-time key delivery |
 
 Catalog & metadata:
+- `GET /api/v3/balance` (cash balance, H3 Pro free trial credit, expiry, and `topup_url`)
 - `GET /api/v3/catalog/models?display_currency=USD`
 - `GET /api/v3/generations/quote?model=...` / `POST /api/v3/generations/quote`
 - `GET /api/v3/models`
 - `GET /api/v3/images/models`
-- `GET /api/v3/limits`
+- `GET /api/v3/limits` (RPM, concurrency limits, plus embedded `balance` and `topup_url`)
 
 ## H3 Pro `reference_mode` Values
 - `object_swap` (alias `preserve_scene`): Swaps foreground object/product while locking camera motion, lighting, and background. Requires 1 `reference_video` + 1–4 `reference_image`; text prompt optional; supports `reference_target`.
@@ -59,8 +60,8 @@ Catalog & metadata:
 - `standard`: Free reference-to-video synthesis. Accepts 0–2 `reference_video` + 0–4 `reference_image` (at least 1); text prompt required.
 
 ## Error Codes
-- `401` Authentication failed — run `fablun login` or verify `FABLUN_API_KEY`
-- `402` Insufficient balance — top up from `$5` (no subscription) at `https://fablun.com/console`
+- `401` Authentication failed (terminal — never retry) — run `fablun login` or verify `FABLUN_API_KEY`
+- `402` Insufficient balance (terminal — never retry) — `$1.00` free credit is for `h3-pro` only; top up from `$5` (no subscription) at `https://fablun.com/topup`
 - `409` Idempotency conflict — reuse the same key only with the identical request body
 - `413` Uploaded media exceeds limit (50 MiB video / 12 MiB image)
 - `422` Invalid parameter / unsupported spec — check `fablun models --json`

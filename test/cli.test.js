@@ -275,3 +275,76 @@ test('quote h3-pro returns exact $0.025/s estimate without network call', async 
   assert.equal(res.estimated_usd, 0.125);
   assert.equal(res.amount_micros, 125_000);
 });
+
+test('whoami, balance, init, and 402 JSON/text topup guidance work cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-v021-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+  const prevKey = process.env.FABLUN_API_KEY;
+  delete process.env.FABLUN_API_KEY;
+  fs.writeFileSync(cfgPath, JSON.stringify({ api_key: 'sk-fablun-test021key' }));
+
+  const fetchImpl = async (url) => {
+    if (url.endsWith('/api/v3/balance')) {
+      return jsonResponse({
+        object: 'balance',
+        currency: 'USD',
+        cash_available_micros: 0,
+        general_available_micros: 0,
+        h3_pro_trial_available_micros: 1_000_000,
+        h3_pro_trial_expires_at: 1893456000,
+        reserved_micros: 0,
+        is_free_tier: true,
+        topup_url: 'https://fablun.com/topup',
+      });
+    }
+    if (url.endsWith('/api/v3/generations')) {
+      return jsonResponse({ error: { code: 'QuotaExceeded', message: 'Insufficient balance.' } }, 402);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    // 1. whoami --live --json
+    const c1 = createCapture();
+    assert.equal(await runCli(['whoami', '--live', '--json'], { ...c1, configPath: cfgPath, fetchImpl }), 0);
+    const w = JSON.parse(c1.getOut());
+    assert.equal(w.authenticated, true);
+    assert.equal(w.balance.h3_pro_trial_available_micros, 1_000_000);
+
+    // 2. balance human output shows $1.00 H3 Pro credit & topup URL
+    const c2 = createCapture();
+    assert.equal(await runCli(['balance'], { ...c2, configPath: cfgPath, fetchImpl }), 0);
+    assert.match(c2.getOut(), /\$1\.00/);
+    assert.match(c2.getOut(), /https:\/\/fablun\.com\/topup/);
+
+    // 3. init skips login when already authenticated and installs skill via hook
+    let installed = false;
+    const c3 = createCapture();
+    assert.equal(
+      await runCli(['init', '--json'], {
+        ...c3,
+        configPath: cfgPath,
+        fetchImpl,
+        installSkillImpl: () => { installed = true; return true; },
+      }),
+      0,
+    );
+    assert.equal(installed, true);
+    assert.equal(JSON.parse(c3.getOut()).skill_installed, true);
+
+    // 4. 402 error in --json returns retryable=false, topup_url, free_credit_scope
+    const c4 = createCapture();
+    assert.equal(
+      await runCli(['generate', 'magi-2', '--prompt', 'test', '--json'], { ...c4, configPath: cfgPath, fetchImpl }),
+      1,
+    );
+    const errJson = JSON.parse(c4.getOut());
+    assert.equal(errJson.error.status, 402);
+    assert.equal(errJson.error.retryable, false);
+    assert.equal(errJson.error.topup_url, 'https://fablun.com/topup');
+    assert.equal(errJson.error.free_credit_scope, 'h3-pro');
+  } finally {
+    if (prevKey !== undefined) process.env.FABLUN_API_KEY = prevKey;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});

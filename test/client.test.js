@@ -310,9 +310,10 @@ test('retries transient 503 with identical Idempotency-Key', async () => {
   assert.equal(keys[0], keys[1]);
 });
 
-test('surfaces structured FablunApiError on 402/422', async () => {
+test('surfaces structured FablunApiError with retryable=false, topupUrl, and H3 Pro hint on 402', async () => {
   const client = new FablunClient({
     apiKey: 'k',
+    baseUrl: 'https://fablun.com',
     fetchImpl: async () =>
       jsonResponse(
         { error: { code: 'QuotaExceeded', message: 'Insufficient balance', request_id: 'req-999' } },
@@ -326,6 +327,32 @@ test('surfaces structured FablunApiError on 402/422', async () => {
       err instanceof FablunApiError &&
       err.status === 402 &&
       err.code === 'QuotaExceeded' &&
-      err.requestId === 'req-999',
+      err.requestId === 'req-999' &&
+      err.retryable === false &&
+      err.topupUrl === 'https://fablun.com/topup' &&
+      err.freeCreditScope === 'h3-pro' &&
+      /h3-pro only/i.test(err.message),
   );
+});
+
+test('getBalance reads /api/v3/balance directly', async () => {
+  const client = new FablunClient({
+    apiKey: 'k',
+    baseUrl: 'https://fablun.com',
+    fetchImpl: async (url) => {
+      assert.equal(url, 'https://fablun.com/api/v3/balance');
+      return jsonResponse({
+        object: 'balance',
+        currency: 'USD',
+        cash_available_micros: 0,
+        general_available_micros: 0,
+        h3_pro_trial_available_micros: 1_000_000,
+        is_free_tier: true,
+        topup_url: 'https://fablun.com/topup',
+      });
+    },
+  });
+  const bal = await client.getBalance();
+  assert.equal(bal.h3_pro_trial_available_micros, 1_000_000);
+  assert.equal(bal.topup_url, 'https://fablun.com/topup');
 });
