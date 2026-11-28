@@ -5,7 +5,7 @@
   "type": "module",
   "license": "MIT",
   "bin": {
-    "fablun": "./bin/fablun.js"
+    "fablun": "bin/fablun.js"
   },
   "exports": {
     ".": "./src/client.js",
@@ -43,7 +43,7 @@
   "homepage": "https://fablun.com",
   "repository": {
     "type": "git",
-    "url": "https://github.com/Crimson-Pass/fablun-cli.git"
+    "url": "git+https://github.com/Crimson-Pass/fablun-cli.git"
   },
   "bugs": {
     "url": "https://github.com/Crimson-Pass/fablun-cli/issues"
