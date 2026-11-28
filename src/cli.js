@@ -1,0 +1,445 @@
+import readline from 'node:readline';
+import { FablunApiError, FablunClient } from './client.js';
+import {
+  clearConfigKey,
+  getConfigPath,
+  maskApiKey,
+  resolveApiKey,
+  resolveBaseUrl,
+  saveConfigFile,
+} from './config.js';
+import {
+  formatHelp,
+  formatModelsTable,
+  formatQuoteSummary,
+  formatTaskSummary,
+  renderTable,
+} from './format.js';
+import { runMcpServer } from './mcp.js';
+import { VERSION } from './version.js';
+
+const BOOLEAN_FLAGS = new Set([
+  'json',
+  'help',
+  'h',
+  'version',
+  'v',
+  'wait',
+  'no-wait',
+  'no-audio',
+  'audio',
+  'offline',
+]);
+
+const MULTI_FLAGS = new Set(['ref', 'video']);
+
+export function parseArgs(argv) {
+  const positionals = [];
+  const flags = {};
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i];
+    if (token === '--') {
+      positionals.push(...argv.slice(i + 1));
+      break;
+    }
+    if (token.startsWith('--')) {
+      const eq = token.indexOf('=');
+      let key;
+      let val;
+      if (eq !== -1) {
+        key = token.slice(2, eq);
+        val = token.slice(eq + 1);
+      } else {
+        key = token.slice(2);
+        if (BOOLEAN_FLAGS.has(key)) {
+          val = true;
+        } else {
+          if (i + 1 >= argv.length) throw new Error(`Flag --${key} requires a value.`);
+          val = argv[++i];
+        }
+      }
+      if (MULTI_FLAGS.has(key)) {
+        if (!Array.isArray(flags[key])) flags[key] = [];
+        flags[key].push(val);
+      } else {
+        flags[key] = val;
+      }
+    } else if (token.startsWith('-') && token.length === 2) {
+      const short = token.slice(1);
+      if (short === 'h') flags.help = true;
+      else if (short === 'v') flags.version = true;
+      else if (short === 'o') {
+        if (i + 1 >= argv.length) throw new Error('Flag -o requires an output file path.');
+        flags.output = argv[++i];
+      } else if (short === 'p') {
+        if (i + 1 >= argv.length) throw new Error('Flag -p requires a prompt.');
+        flags.prompt = argv[++i];
+      } else if (short === 'm') {
+        if (i + 1 >= argv.length) throw new Error('Flag -m requires a model.');
+        flags.model = argv[++i];
+      } else {
+        throw new Error(`Unknown short flag: -${short}`);
+      }
+    } else {
+      positionals.push(token);
+    }
+  }
+
+  return { positionals, flags };
+}
+
+async function promptLine(question) {
+  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
+  return new Promise((resolve) => {
+    rl.question(question, (answer) => {
+      rl.close();
+      resolve(answer.trim());
+    });
+  });
+}
+
+function makeClient(flags, configPath, fetchImpl) {
+  const { apiKey } = resolveApiKey(flags['api-key'], configPath);
+  const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
+  return new FablunClient({ apiKey, baseUrl, fetchImpl });
+}
+
+function defaultOutFile(task, outputFlag) {
+  if (outputFlag) return outputFlag;
+  return null;
+}
+
+export async function runCli(
+  argv,
+  {
+    stdout = process.stdout,
+    stderr = process.stderr,
+    configPath = getConfigPath(),
+    fetchImpl = fetch,
+  } = {},
+) {
+  const writeOut = (text) => stdout.write(`${text}\n`);
+  const writeErr = (text) => stderr.write(`${text}\n`);
+
+  let parsed;
+  try {
+    parsed = parseArgs(argv);
+  } catch (err) {
+    writeErr(`Error: ${err.message}`);
+    return 2;
+  }
+
+  const { positionals, flags } = parsed;
+  const cmd = positionals[0];
+  const asJson = Boolean(flags.json);
+
+  if (flags.version || cmd === 'version') {
+    writeOut(asJson ? JSON.stringify({ version: VERSION }) : `fablun/${VERSION}`);
+    return 0;
+  }
+
+  if (!cmd || cmd === 'help' || flags.help) {
+    writeOut(formatHelp());
+    return 0;
+  }
+
+  try {
+    if (cmd === 'mcp') {
+      const client = makeClient(flags, configPath, fetchImpl);
+      await runMcpServer({ client });
+      return 0;
+    }
+
+    if (cmd === 'auth') {
+      const sub = positionals[1] || 'status';
+      if (sub === 'login') {
+        let key = flags.key || flags['api-key'] || positionals[2] || '';
+        if (!key) {
+          if (!process.stdin.isTTY) {
+            throw new Error('Pass `--key <FABLUN_API_KEY>` in non-interactive shells.');
+          }
+          writeErr('Get an API key at https://fablun.com/console ($1.00 free H3 Pro credit on Google/GitHub sign-in).');
+          key = await promptLine('Enter Fablun API key: ');
+        }
+        if (!key) throw new Error('API key cannot be empty.');
+        const updates = { api_key: key };
+        if (flags['base-url']) updates.base_url = flags['base-url'];
+        saveConfigFile(updates, configPath);
+        const result = { saved: true, config_path: configPath, key: maskApiKey(key) };
+        writeOut(asJson ? JSON.stringify(result, null, 2) : `Saved API key (${result.key}) to ${configPath}`);
+        return 0;
+      }
+      if (sub === 'logout') {
+        clearConfigKey('api_key', configPath);
+        const result = { cleared: true, config_path: configPath };
+        writeOut(asJson ? JSON.stringify(result, null, 2) : `Removed saved API key from ${configPath}`);
+        return 0;
+      }
+      if (sub === 'status') {
+        const { apiKey, source } = resolveApiKey(flags['api-key'], configPath);
+        const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
+        const result = {
+          authenticated: Boolean(apiKey),
+          key: maskApiKey(apiKey),
+          source,
+          base_url: baseUrl,
+          config_path: configPath,
+        };
+        if (asJson) {
+          writeOut(JSON.stringify(result, null, 2));
+        } else {
+          writeOut(
+            [
+              `Authenticated: ${result.authenticated ? 'yes' : 'no'}`,
+              `API Key:       ${result.key} (${result.source})`,
+              `Base URL:      ${result.base_url}`,
+              `Config File:   ${result.config_path}`,
+            ].join('\n'),
+          );
+        }
+        return 0;
+      }
+      throw new Error(`Unknown auth subcommand "${sub}". Use login, status, or logout.`);
+    }
+
+    const client = makeClient(flags, configPath, fetchImpl);
+
+    if (cmd === 'models') {
+      const res = await client.listModels({
+        kind: flags.kind || null,
+        live: !flags.offline,
+      });
+      writeOut(asJson ? JSON.stringify(res, null, 2) : formatModelsTable(res));
+      return 0;
+    }
+
+    if (cmd === 'limits') {
+      const res = await client.getLimits();
+      if (asJson) {
+        writeOut(JSON.stringify(res, null, 2));
+      } else {
+        writeOut(
+          [
+            `RPM Limit:       ${res.requests_per_minute}`,
+            `Max Concurrent:  ${res.max_concurrent_tasks}`,
+            `Max Queued:      ${res.max_queued_tasks}`,
+            `Running / Queue: ${res.running_tasks} / ${res.queued_tasks}`,
+          ].join('\n'),
+        );
+      }
+      return 0;
+    }
+
+    if (cmd === 'quote') {
+      const model = positionals[1] || flags.model;
+      if (!model) throw new Error('Usage: fablun quote <model> [--resolution ...] [--duration ...] [--ratio ...]');
+      const res = await client.quote({
+        model,
+        mode: flags.mode,
+        resolution: flags.resolution,
+        duration: flags.duration !== undefined ? Number(flags.duration) : undefined,
+        aspectRatio: flags['aspect-ratio'] || flags.ratio,
+        prompt: flags.prompt,
+        image: flags.image,
+        lastImage: flags['last-image'],
+      });
+      writeOut(asJson ? JSON.stringify(res, null, 2) : formatQuoteSummary(res));
+      return 0;
+    }
+
+    if (cmd === 'swap' || cmd === 'ref') {
+      const videos = Array.isArray(flags.video) ? flags.video : flags.video ? [flags.video] : [];
+      const refs = Array.isArray(flags.ref) ? flags.ref : flags.ref ? [flags.ref] : [];
+      const prompt = flags.prompt || positionals.slice(1).join(' ');
+      const shouldWait = !flags['no-wait'];
+      const output = defaultOutFile(null, flags.output);
+
+      const created =
+        cmd === 'swap'
+          ? await client.swapVideo({
+              video: videos[0],
+              refs,
+              prompt,
+              target: flags.target,
+              resolution: flags.resolution || '480p',
+              duration: flags.duration !== undefined ? Number(flags.duration) : 5,
+              ratio: flags.ratio || flags['aspect-ratio'] || '16:9',
+              generateAudio: !flags['no-audio'],
+              seed: flags.seed !== undefined ? Number(flags.seed) : -1,
+              idempotencyKey: flags['idempotency-key'],
+            })
+          : await client.referenceVideo({
+              videos,
+              refs,
+              prompt,
+              resolution: flags.resolution || '480p',
+              duration: flags.duration !== undefined ? Number(flags.duration) : 5,
+              ratio: flags.ratio || flags['aspect-ratio'] || '16:9',
+              generateAudio: !flags['no-audio'],
+              seed: flags.seed !== undefined ? Number(flags.seed) : -1,
+              idempotencyKey: flags['idempotency-key'],
+            });
+
+      if (!shouldWait) {
+        writeOut(asJson ? JSON.stringify(created, null, 2) : `Submitted ${created.id}. Poll with \`fablun status ${created.id} --wait\`.`);
+        return 0;
+      }
+
+      if (!asJson) writeErr(`Submitted ${created.id} — waiting for H3 Pro...`);
+      const finalTask = await client.waitForTask(created.id, {
+        pollIntervalMs: flags['poll-ms'] ? Number(flags['poll-ms']) : 3000,
+        timeoutMs: flags['timeout-s'] ? Number(flags['timeout-s']) * 1000 : 900_000,
+        onProgress: ({ task, elapsedSec }) => {
+          if (!asJson) writeErr(`  [${elapsedSec}s] ${task.id}: ${task.status}`);
+        },
+      });
+
+      let downloaded = null;
+      if (finalTask.status === 'succeeded' && output) {
+        downloaded = await client.downloadTaskMedia(finalTask.id, output, { task: finalTask });
+      }
+
+      if (asJson) {
+        writeOut(JSON.stringify({ task: finalTask, downloaded }, null, 2));
+      } else {
+        writeOut(formatTaskSummary(finalTask));
+        if (downloaded) writeOut(`Saved:   ${downloaded.path} (${downloaded.bytes} bytes)`);
+      }
+      return finalTask.status === 'succeeded' ? 0 : 1;
+    }
+
+    if (cmd === 'generate' || cmd === 'gen') {
+      const model = flags.model || positionals[1];
+      const prompt = flags.prompt || (flags.model ? positionals.slice(1).join(' ') : positionals.slice(2).join(' '));
+      if (!model) throw new Error('Usage: fablun generate <model> --prompt "..." [options]');
+      const shouldWait = !flags['no-wait'];
+      const output = defaultOutFile(null, flags.output);
+
+      const created = await client.generate({
+        model,
+        prompt,
+        mode: flags.mode,
+        resolution: flags.resolution,
+        duration: flags.duration !== undefined ? Number(flags.duration) : undefined,
+        ratio: flags.ratio,
+        aspectRatio: flags['aspect-ratio'],
+        size: flags.size,
+        image: flags.image,
+        lastImage: flags['last-image'],
+        generateAudio: !flags['no-audio'],
+        seed: flags.seed !== undefined ? Number(flags.seed) : undefined,
+        idempotencyKey: flags['idempotency-key'],
+      });
+
+      if (!shouldWait) {
+        writeOut(asJson ? JSON.stringify(created, null, 2) : `Submitted ${created.id}. Poll with \`fablun status ${created.id} --wait\`.`);
+        return 0;
+      }
+
+      if (!asJson) writeErr(`Submitted ${created.id} (${model}) — waiting...`);
+      const finalTask = await client.waitForTask(created.id, {
+        pollIntervalMs: flags['poll-ms'] ? Number(flags['poll-ms']) : 3000,
+        timeoutMs: flags['timeout-s'] ? Number(flags['timeout-s']) * 1000 : 900_000,
+        onProgress: ({ task, elapsedSec }) => {
+          if (!asJson) writeErr(`  [${elapsedSec}s] ${task.id}: ${task.status}`);
+        },
+      });
+
+      let downloaded = null;
+      if (finalTask.status === 'succeeded' && output) {
+        downloaded = await client.downloadTaskMedia(finalTask.id, output, { task: finalTask });
+      }
+
+      if (asJson) {
+        writeOut(JSON.stringify({ task: finalTask, downloaded }, null, 2));
+      } else {
+        writeOut(formatTaskSummary(finalTask));
+        if (downloaded) writeOut(`Saved:   ${downloaded.path} (${downloaded.bytes} bytes)`);
+      }
+      return finalTask.status === 'succeeded' ? 0 : 1;
+    }
+
+    if (cmd === 'status') {
+      const taskId = positionals[1];
+      if (!taskId) throw new Error('Usage: fablun status <task_id> [--wait] [-o out.mp4]');
+      const task = flags.wait
+        ? await client.waitForTask(taskId, {
+            pollIntervalMs: flags['poll-ms'] ? Number(flags['poll-ms']) : 3000,
+            timeoutMs: flags['timeout-s'] ? Number(flags['timeout-s']) * 1000 : 900_000,
+            onProgress: ({ task: t, elapsedSec }) => {
+              if (!asJson) writeErr(`  [${elapsedSec}s] ${t.id}: ${t.status}`);
+            },
+          })
+        : await client.getTask(taskId);
+
+      let downloaded = null;
+      if (task.status === 'succeeded' && flags.output) {
+        downloaded = await client.downloadTaskMedia(taskId, flags.output, { task });
+      }
+      if (asJson) {
+        writeOut(JSON.stringify(downloaded ? { task, downloaded } : task, null, 2));
+      } else {
+        writeOut(formatTaskSummary(task));
+        if (downloaded) writeOut(`Saved:   ${downloaded.path} (${downloaded.bytes} bytes)`);
+      }
+      return 0;
+    }
+
+    if (cmd === 'download') {
+      const taskId = positionals[1];
+      const output = flags.output || positionals[2];
+      if (!taskId || !output) throw new Error('Usage: fablun download <task_id> -o <output-file>');
+      const res = await client.downloadTaskMedia(taskId, output);
+      writeOut(asJson ? JSON.stringify(res, null, 2) : `Saved ${res.path} (${res.bytes} bytes, ${res.content_type})`);
+      return 0;
+    }
+
+    if (cmd === 'list') {
+      const res = await client.listTasks({
+        source: flags.source || 'all',
+        limit: flags.limit ? Number(flags.limit) : 20,
+        model: flags.model || null,
+        status: flags.status || null,
+      });
+      if (asJson) {
+        writeOut(JSON.stringify(res, null, 2));
+      } else if (res.tasks.length === 0) {
+        writeOut('No tasks found.');
+      } else {
+        const rows = res.tasks.map((t) => [
+          t.id,
+          t.model || '-',
+          t.status || '-',
+          t.resolution || t.size || '-',
+          t.created_at ? new Date(Number(t.created_at) * 1000).toISOString().slice(0, 19).replace('T', ' ') : '-',
+        ]);
+        writeOut(renderTable(['TASK ID', 'MODEL', 'STATUS', 'SPEC', 'CREATED (UTC)'], rows));
+      }
+      return 0;
+    }
+
+    if (cmd === 'cancel') {
+      const taskId = positionals[1];
+      if (!taskId) throw new Error('Usage: fablun cancel <task_id>');
+      const res = await client.cancelTask(taskId);
+      writeOut(asJson ? JSON.stringify({ cancelled: true, task_id: taskId, response: res }, null, 2) : `Cancelled ${taskId} (reserved credits auto-refunded).`);
+      return 0;
+    }
+
+    throw new Error(`Unknown command "${cmd}". Run \`fablun --help\` for usage.`);
+  } catch (err) {
+    if (asJson) {
+      const payload =
+        err instanceof FablunApiError
+          ? { error: { code: err.code, message: err.message, status: err.status, request_id: err.requestId } }
+          : { error: { code: 'cli_error', message: err.message } };
+      writeOut(JSON.stringify(payload, null, 2));
+    } else if (err instanceof FablunApiError) {
+      writeErr(`Error (${err.status || err.code}): ${err.message}${err.requestId ? ` [request_id=${err.requestId}]` : ''}`);
+    } else {
+      writeErr(`Error: ${err.message}`);
+    }
+    return 1;
+  }
+}
