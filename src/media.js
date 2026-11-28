@@ -1,3 +1,5 @@
+import { spawn } from 'node:child_process';
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { USER_AGENT } from './version.js';
@@ -11,6 +13,8 @@ const IMAGE_MIME_BY_EXT = {
 
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 export const MAX_H3_IMAGE_REF_BYTES = 8 * 1024 * 1024;
+export const MAX_UPLOAD_VIDEO_BYTES = 50 * 1024 * 1024;
+export const MAX_UPLOAD_IMAGE_BYTES = 12 * 1024 * 1024;
 
 export function isHttpUrl(value) {
   return typeof value === 'string' && /^https?:\/\//i.test(value.trim());
@@ -40,6 +44,68 @@ export function detectImageMime(buffer, filePath = '') {
   }
   const ext = path.extname(filePath).toLowerCase();
   return IMAGE_MIME_BY_EXT[ext] || null;
+}
+
+export function isMp4Buffer(buffer) {
+  return buffer.length > 16 && buffer.subarray(0, 64).includes(Buffer.from('ftyp', 'ascii'));
+}
+
+/**
+ * Read and validate a local MP4 video (<= 50 MiB) or PNG/JPEG/WebP image (<= 12 MiB)
+ * before uploading to POST /api/v3/uploads.
+ */
+export function detectUploadMedia(filePath, { expectedKind = null } = {}) {
+  const clean = String(filePath || '').trim();
+  if (!clean) throw new Error('File path cannot be empty.');
+  const abs = path.resolve(clean);
+  if (!fs.existsSync(abs)) {
+    throw new Error(`Media file not found: ${clean}`);
+  }
+  const stat = fs.statSync(abs);
+  if (!stat.isFile()) {
+    throw new Error(`Media path is not a regular file: ${clean}`);
+  }
+  if (stat.size <= 0) {
+    throw new Error(`Media file is empty: ${clean}`);
+  }
+  if (stat.size > MAX_UPLOAD_VIDEO_BYTES) {
+    throw new Error(`File ${clean} (${(stat.size / (1024 * 1024)).toFixed(1)} MiB) exceeds the 50 MiB upload limit.`);
+  }
+
+  const buffer = fs.readFileSync(abs);
+  let kind = null;
+  let mime = null;
+
+  const imgMime = detectImageMime(buffer, '');
+  if (imgMime) {
+    if (buffer.length > MAX_UPLOAD_IMAGE_BYTES) {
+      throw new Error(`Image ${clean} (${(buffer.length / (1024 * 1024)).toFixed(1)} MiB) exceeds the 12 MiB upload limit.`);
+    }
+    kind = 'image';
+    mime = imgMime;
+  } else if (isMp4Buffer(buffer)) {
+    kind = 'video';
+    mime = 'video/mp4';
+  } else {
+    throw new Error(
+      `Unsupported media format for ${clean}. Supported formats for upload: MP4 video (<= 50 MiB) and PNG, JPEG, or WebP image (<= 12 MiB).`,
+    );
+  }
+
+  if (expectedKind && kind !== expectedKind) {
+    throw new Error(`Expected a ${expectedKind} file for ${clean}, but detected ${kind} (${mime}).`);
+  }
+
+  const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
+  return {
+    absPath: abs,
+    filename: path.basename(abs),
+    buffer,
+    mime,
+    kind,
+    bytes: buffer.length,
+    sha256,
+  };
 }
 
 /**
@@ -81,7 +147,7 @@ export function resolveImageInput(input, { maxBytes = MAX_IMAGE_BYTES } = {}) {
 }
 
 /**
- * Validate a public HTTPS media URL for H3 Pro Reference / Precise Swap API.
+ * Validate a public HTTPS media URL (backward-compatible helper).
  */
 export function requirePublicHttpsMedia(input, label = 'media') {
   const clean = String(input || '').trim();
@@ -90,9 +156,46 @@ export function requirePublicHttpsMedia(input, label = 'media') {
   if (isHttpUrl(clean)) {
     throw new Error(`${label} must use a public https:// URL (got http://).`);
   }
-  throw new Error(
-    `${label} "${clean}" looks like a local file. Fablun's H3 Pro Reference/Swap API (/api/v3/contents/generations/tasks) currently requires public https:// URLs for reference videos and images. Upload the file to an HTTPS URL (e.g. R2/S3/CDN) or use the web console at https://fablun.com/models/h3-pro?mode=precise-swap for direct browser uploads.`,
-  );
+  throw new Error(`${label} "${clean}" must be a public https:// URL or a local file path.`);
+}
+
+/**
+ * Check whether the current shell environment can likely open a local browser window.
+ */
+export function canAutoOpenBrowser() {
+  if (process.env.CI || process.env.SSH_CLIENT || process.env.SSH_TTY || process.env.SSH_CONNECTION) {
+    return false;
+  }
+  if (process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Best-effort open a URL in the user's default browser without blocking or throwing.
+ */
+export function openBrowser(url) {
+  try {
+    let cmd;
+    let args;
+    if (process.platform === 'darwin') {
+      cmd = 'open';
+      args = [url];
+    } else if (process.platform === 'win32') {
+      cmd = 'cmd';
+      args = ['/c', 'start', '', url];
+    } else {
+      cmd = 'xdg-open';
+      args = [url];
+    }
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
+    child.on('error', () => {});
+    child.unref();
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /**

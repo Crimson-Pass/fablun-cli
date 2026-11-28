@@ -22,7 +22,7 @@ export function formatModelsTable({ source, models }) {
   const headerNote =
     source === 'live'
       ? `Fablun Live Models (${models.length})`
-      : `Fablun Public Models (${models.length} · offline snapshot — set FABLUN_API_KEY for live pricing)`;
+      : `Fablun Public Models (${models.length} · offline snapshot — run \`fablun login\` for live pricing)`;
   const rows = models.map((m) => [
     m.id,
     m.kind,
@@ -86,22 +86,27 @@ export function formatQuoteSummary(quote) {
 
 export function formatHelp() {
   return `fablun v${VERSION} — CLI & MCP server for Fablun AI Video & Image API
-https://fablun.com · Sign in with Google/GitHub for $1.00 free H3 Pro credit
+https://fablun.com · Run \`fablun login\` for $1.00 free H3 Pro credit
 
 USAGE:
   fablun <command> [options]
 
 COMMANDS:
-  auth login [--key <key>]    Save API key to ~/.config/fablun/config.json
+  login [--no-browser] [--key <key>]
+                              Sign in via browser (Google/GitHub) or save an API key
+  logout                      Remove saved API key
   auth status                 Show active API key source and base URL
-  auth logout                 Remove saved API key
 
   models [--kind video|image] List available models, modes, and USD rates
   quote <model> [options]     Estimate USD cost before generating
   limits                      Show account RPM and concurrency limits
 
-  swap [options]              H3 Pro Precise Subject Swap (preserve_scene · $0.025/s)
-  ref [options]               H3 Pro Free Reference-to-Video (standard)
+  upload <file>               Upload local MP4 (<=50MB) or image (<=12MB) for a 2h HTTPS URL
+  upload delete <upload_id>   Delete a temporary upload immediately
+
+  swap [options]              H3 Pro Video Subject Swap ($0.025/s · local files auto-uploaded)
+                              --mode object|character|preserve_scene
+  ref [options]               H3 Pro Free Reference-to-Video (standard · local files auto-uploaded)
   generate <model> [options]  Generate video or image (alias: gen)
 
   status <task_id> [--wait]   Check status of any cgt- / gen_ / img_ task
@@ -113,22 +118,27 @@ COMMANDS:
   mcp                         Start lightweight stdio MCP server (6 tools)
 
 KEY EXAMPLES:
-  # 1. H3 Pro Precise Subject Swap ($0.025/s, ~$0.125 per 5s clip)
-  fablun swap \\
-    --video https://example.com/clip.mp4 \\
-    --ref https://example.com/product.png \\
+  # 1. One-step browser sign-in (works for both CLI and MCP)
+  fablun login
+
+  # 2. H3 Pro Object Swap from local files ($0.025/s, ~$0.125 per 5s clip)
+  fablun swap --mode object \\
+    --video ./clip.mp4 \\
+    --ref ./new-product.png \\
     --target "coffee mug" \\
-    --prompt "Replace the coffee mug with <Picture 1>, keep camera motion and lighting" \\
     -o swapped.mp4
 
-  # 2. Unified video generation (MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, H3 Pro)
-  fablun generate magi-2 --prompt "Rainy Tokyo alley at dusk" --resolution 1080P --duration 5 -o out.mp4
-  fablun generate h3-pro --image ./first-frame.png --prompt "Slow dolly forward" -o out.mp4
+  # 3. H3 Pro Character Swap from local files (prompt optional)
+  fablun swap --mode character \\
+    --video ./clip.mp4 \\
+    --ref ./character.png \\
+    -o character-swapped.mp4
 
-  # 3. Image generation (FLUX 3, GPT Image 2, Nano Banana 2.1, H3 Image)
+  # 4. Unified video & image generation (MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, FLUX 3)
+  fablun generate magi-2 --prompt "Rainy Tokyo alley at dusk" --resolution 1080P --duration 5 -o out.mp4
   fablun generate flux-3 --prompt "Ceramic espresso cup on oak desk" --ratio 1:1 -o cup.png
 
-  # 4. Run as MCP server for Claude Code / Cursor / Codex
+  # 5. Run as MCP server for Claude Code / Cursor / Codex
   fablun mcp
 
 GLOBAL FLAGS:

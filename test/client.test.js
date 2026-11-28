@@ -18,6 +18,13 @@ const TINY_PNG = Buffer.from(
   'base64',
 );
 
+// Valid minimal ISO BMFF MP4 header
+const TINY_MP4 = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from('ftypmp42\x00\x00\x00\x00mp42isom', 'ascii'),
+  Buffer.alloc(64),
+]);
+
 test('detectTaskKind routes all 3 task prefixes correctly', () => {
   assert.equal(detectTaskKind('cgt-0123456789abcdef0123456789abcdef'), 'ark');
   assert.equal(detectTaskKind('gen_0123456789abcdef0123456789abcdef'), 'router');
@@ -37,6 +44,7 @@ test('swapVideo sends preserve_scene payload with Idempotency-Key and User-Agent
   const client = new FablunClient({
     apiKey: 'test-key-123',
     baseUrl: 'https://fablun.com',
+    uploadCachePath: null,
     fetchImpl: async (url, init) => {
       calls.push({ url, init, body: JSON.parse(init.body) });
       return jsonResponse({ id: 'cgt-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' });
@@ -69,17 +77,102 @@ test('swapVideo sends preserve_scene payload with Idempotency-Key and User-Agent
   ]);
 });
 
-test('swapVideo rejects local file path with actionable HTTPS message', async () => {
-  const client = new FablunClient({ apiKey: 'test-key' });
-  await assert.rejects(
-    () =>
-      client.swapVideo({
-        video: './clip.mp4',
-        refs: ['https://cdn.example.com/camera.png'],
-        prompt: 'Replace it',
-      }),
-    /public https:\/\/ URLs/,
-  );
+test('swapVideo auto-uploads local MP4 and PNG via /api/v3/uploads, caches by SHA256, and supports character_swap without prompt', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-upload-'));
+  const mp4Path = path.join(tmpDir, 'clip.mp4');
+  const pngPath = path.join(tmpDir, 'char.png');
+  const cachePath = path.join(tmpDir, 'upload-cache.json');
+  fs.writeFileSync(mp4Path, TINY_MP4);
+  fs.writeFileSync(pngPath, TINY_PNG);
+
+  let uploadCalls = 0;
+  const taskBodies = [];
+  const client = new FablunClient({
+    apiKey: 'test-key-upload',
+    baseUrl: 'https://fablun.com',
+    uploadCachePath: cachePath,
+    fetchImpl: async (url, init) => {
+      if (url === 'https://fablun.com/api/v3/uploads') {
+        uploadCalls += 1;
+        assert.equal(init.method, 'POST');
+        assert.equal(init.headers.Authorization, 'Bearer test-key-upload');
+        const isFirst = uploadCalls === 1;
+        return jsonResponse(
+          {
+            id: isFirst ? 'upl_11111111111111111111111111111111' : 'upl_22222222222222222222222222222222',
+            url: isFirst ? 'https://s3.example.com/api-uploads/clip.mp4' : 'https://s3.example.com/api-uploads/char.png',
+            kind: isFirst ? 'video' : 'image',
+            content_type: isFirst ? 'video/mp4' : 'image/png',
+            bytes: isFirst ? TINY_MP4.length : TINY_PNG.length,
+            expires_at: Math.floor(Date.now() / 1000) + 7200,
+            expires_in: 7200,
+          },
+          { status: 201 },
+        );
+      }
+      if (url === 'https://fablun.com/api/v3/contents/generations/tasks') {
+        taskBodies.push(JSON.parse(init.body));
+        return jsonResponse({ id: 'cgt-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb' });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    },
+  });
+
+  try {
+    // 1st swap uploads both local files, omits empty text part and reference_target for character_swap
+    const r1 = await client.swapVideo({
+      mode: 'character',
+      video: mp4Path,
+      refs: [pngPath],
+      target: 'ignored in character_swap',
+    });
+    assert.equal(r1.id, 'cgt-bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb');
+    assert.equal(uploadCalls, 2);
+    assert.equal(taskBodies[0].reference_mode, 'character_swap');
+    assert.equal(taskBodies[0].reference_target, undefined);
+    assert.deepEqual(taskBodies[0].content, [
+      { type: 'video_url', video_url: { url: 'https://s3.example.com/api-uploads/clip.mp4' }, role: 'reference_video' },
+      { type: 'image_url', image_url: { url: 'https://s3.example.com/api-uploads/char.png' }, role: 'reference_image' },
+    ]);
+
+    // 2nd swap with same files reuses SHA256 upload cache (0 additional uploads!)
+    const uploadedEvents = [];
+    await client.swapVideo({
+      mode: 'object',
+      video: mp4Path,
+      refs: [pngPath],
+      target: 'coffee cup',
+      onUpload: (ev) => uploadedEvents.push(ev),
+    });
+    assert.equal(uploadCalls, 2, 'Should reuse SHA256 cache on repeat swap');
+    assert.equal(uploadedEvents.every((e) => e.cached === true), true);
+    assert.equal(taskBodies[1].reference_mode, 'object_swap');
+    assert.equal(taskBodies[1].reference_target, 'coffee cup');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('startCliAuth and pollCliAuth omit Authorization header', async () => {
+  const seen = [];
+  const client = new FablunClient({
+    apiKey: 'should-not-be-sent',
+    baseUrl: 'https://fablun.com',
+    fetchImpl: async (url, init) => {
+      seen.push({ url, auth: init.headers.Authorization || null, body: JSON.parse(init.body) });
+      if (url.endsWith('/start')) {
+        return jsonResponse({ device_code: 'dc_1234567890123456', user_code: 'ABCD-2345', interval: 2, expires_in: 600 });
+      }
+      return jsonResponse({ status: 'pending', interval: 2 });
+    },
+  });
+
+  const s = await client.startCliAuth({ deviceName: 'DevBox' });
+  assert.equal(s.user_code, 'ABCD-2345');
+  const p = await client.pollCliAuth(s.device_code);
+  assert.equal(p.status, 'pending');
+  assert.equal(seen[0].auth, null);
+  assert.equal(seen[1].auth, null);
 });
 
 test('generate encodes local PNG to image_base64 for unified router models', async () => {

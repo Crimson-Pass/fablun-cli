@@ -1,14 +1,51 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { Readable } from 'node:stream';
 import { FablunClient } from '../src/client.js';
 import { MCP_TOOLS, processMcpMessage, runMcpServer } from '../src/mcp.js';
 
-test('MCP initialize, tools/list, and tools/call work over JSON-RPC 2.0', async () => {
+const TINY_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
+  'base64',
+);
+const TINY_MP4 = Buffer.concat([
+  Buffer.from([0x00, 0x00, 0x00, 0x18]),
+  Buffer.from('ftypmp42\x00\x00\x00\x00mp42isom', 'ascii'),
+  Buffer.alloc(64),
+]);
+
+test('MCP initialize, tools/list, and tools/call work over JSON-RPC 2.0 (including local file character_swap)', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-mcp-'));
+  const mp4Path = path.join(tmpDir, 'clip.mp4');
+  const pngPath = path.join(tmpDir, 'actor.png');
+  fs.writeFileSync(mp4Path, TINY_MP4);
+  fs.writeFileSync(pngPath, TINY_PNG);
+
+  let uploadCalls = 0;
+  let lastSwapBody = null;
   const client = new FablunClient({
     apiKey: 'test-key',
-    fetchImpl: async (url) => {
+    uploadCachePath: path.join(tmpDir, 'cache.json'),
+    fetchImpl: async (url, init) => {
+      if (url.endsWith('/api/v3/uploads')) {
+        uploadCalls += 1;
+        return new Response(
+          JSON.stringify({
+            id: `upl_${uploadCalls}`,
+            url: uploadCalls === 1 ? 'https://s3.example.com/clip.mp4' : 'https://s3.example.com/actor.png',
+            kind: uploadCalls === 1 ? 'video' : 'image',
+            content_type: uploadCalls === 1 ? 'video/mp4' : 'image/png',
+            bytes: 100,
+            expires_at: Math.floor(Date.now() / 1000) + 7200,
+          }),
+          { status: 201, headers: { 'content-type': 'application/json' } },
+        );
+      }
       if (url.includes('/api/v3/contents/generations/tasks')) {
+        lastSwapBody = JSON.parse(init.body);
         return new Response(JSON.stringify({ id: 'cgt-1234567890abcdef1234567890abcdef' }), {
           status: 200,
           headers: { 'content-type': 'application/json' },
@@ -21,52 +58,56 @@ test('MCP initialize, tools/list, and tools/call work over JSON-RPC 2.0', async 
     },
   });
 
-  const init = await processMcpMessage(client, {
-    jsonrpc: '2.0',
-    id: 1,
-    method: 'initialize',
-    params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test', version: '1.0' } },
-  });
-  assert.equal(init.result.serverInfo.name, 'fablun-mcp');
-  assert.equal(init.result.protocolVersion, '2025-03-26');
+  try {
+    const init = await processMcpMessage(client, {
+      jsonrpc: '2.0',
+      id: 1,
+      method: 'initialize',
+      params: { protocolVersion: '2025-03-26', clientInfo: { name: 'test', version: '1.0' } },
+    });
+    assert.equal(init.result.serverInfo.name, 'fablun-mcp');
+    assert.equal(init.result.protocolVersion, '2025-03-26');
 
-  // Notifications return null
-  const notif = await processMcpMessage(client, {
-    jsonrpc: '2.0',
-    method: 'notifications/initialized',
-  });
-  assert.equal(notif, null);
+    const notif = await processMcpMessage(client, {
+      jsonrpc: '2.0',
+      method: 'notifications/initialized',
+    });
+    assert.equal(notif, null);
 
-  const list = await processMcpMessage(client, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.equal(list.result.tools.length, MCP_TOOLS.length);
-  assert.ok(list.result.tools.some((t) => t.name === 'fablun_swap_video'));
+    const list = await processMcpMessage(client, { jsonrpc: '2.0', id: 2, method: 'tools/list' });
+    assert.equal(list.result.tools.length, MCP_TOOLS.length);
+    assert.ok(list.result.tools.some((t) => t.name === 'fablun_swap_video'));
 
-  const quote = await processMcpMessage(client, {
-    jsonrpc: '2.0',
-    id: 3,
-    method: 'tools/call',
-    params: { name: 'fablun_quote', arguments: { model: 'h3-pro', resolution: '480p', duration: 5 } },
-  });
-  assert.equal(quote.result.isError, false);
-  const quoteData = JSON.parse(quote.result.content[0].text);
-  assert.equal(quoteData.estimated_usd, 0.125);
+    const quote = await processMcpMessage(client, {
+      jsonrpc: '2.0',
+      id: 3,
+      method: 'tools/call',
+      params: { name: 'fablun_quote', arguments: { model: 'h3-pro', resolution: '480p', duration: 5 } },
+    });
+    assert.equal(quote.result.isError, false);
+    assert.equal(JSON.parse(quote.result.content[0].text).estimated_usd, 0.125);
 
-  const swap = await processMcpMessage(client, {
-    jsonrpc: '2.0',
-    id: 4,
-    method: 'tools/call',
-    params: {
-      name: 'fablun_swap_video',
-      arguments: {
-        video_url: 'https://cdn.example.com/in.mp4',
-        ref_image_urls: ['https://cdn.example.com/ref.png'],
-        prompt: 'Replace cup with <Picture 1>',
-        wait: false,
+    const swap = await processMcpMessage(client, {
+      jsonrpc: '2.0',
+      id: 4,
+      method: 'tools/call',
+      params: {
+        name: 'fablun_swap_video',
+        arguments: {
+          reference_mode: 'character_swap',
+          video_url: mp4Path,
+          ref_image_urls: [pngPath],
+          wait: false,
+        },
       },
-    },
-  });
-  assert.equal(swap.result.isError, false);
-  assert.equal(JSON.parse(swap.result.content[0].text).id, 'cgt-1234567890abcdef1234567890abcdef');
+    });
+    assert.equal(swap.result.isError, false, swap.result.content[0].text);
+    assert.equal(uploadCalls, 2);
+    assert.equal(lastSwapBody.reference_mode, 'character_swap');
+    assert.equal(JSON.parse(swap.result.content[0].text).id, 'cgt-1234567890abcdef1234567890abcdef');
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('runMcpServer processes newline-delimited stdio stream cleanly', async () => {

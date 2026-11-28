@@ -1,8 +1,9 @@
-import readline from 'node:readline';
+import os from 'node:os';
 import { FablunApiError, FablunClient } from './client.js';
 import {
   clearConfigKey,
   getConfigPath,
+  getUploadCachePath,
   maskApiKey,
   resolveApiKey,
   resolveBaseUrl,
@@ -15,6 +16,7 @@ import {
   formatTaskSummary,
   renderTable,
 } from './format.js';
+import { canAutoOpenBrowser, openBrowser } from './media.js';
 import { runMcpServer } from './mcp.js';
 import { VERSION } from './version.js';
 
@@ -29,6 +31,8 @@ const BOOLEAN_FLAGS = new Set([
   'no-audio',
   'audio',
   'offline',
+  'no-browser',
+  'no-cache',
 ]);
 
 const MULTI_FLAGS = new Set(['ref', 'video']);
@@ -89,25 +93,110 @@ export function parseArgs(argv) {
   return { positionals, flags };
 }
 
-async function promptLine(question) {
-  const rl = readline.createInterface({ input: process.stdin, output: process.stderr });
-  return new Promise((resolve) => {
-    rl.question(question, (answer) => {
-      rl.close();
-      resolve(answer.trim());
-    });
-  });
-}
-
 function makeClient(flags, configPath, fetchImpl) {
   const { apiKey } = resolveApiKey(flags['api-key'], configPath);
   const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
-  return new FablunClient({ apiKey, baseUrl, fetchImpl });
+  return new FablunClient({
+    apiKey,
+    baseUrl,
+    fetchImpl,
+    uploadCachePath: getUploadCachePath(configPath),
+  });
 }
 
 function defaultOutFile(task, outputFlag) {
   if (outputFlag) return outputFlag;
   return null;
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function handleLogin({
+  flags,
+  positionalKey,
+  asJson,
+  configPath,
+  fetchImpl,
+  writeOut,
+  writeErr,
+  openBrowserImpl,
+  sleepImpl,
+}) {
+  const directKey = String(flags.key || flags['api-key'] || positionalKey || '').trim();
+  if (directKey) {
+    const updates = { api_key: directKey };
+    if (flags['base-url']) updates.base_url = flags['base-url'];
+    saveConfigFile(updates, configPath);
+    const result = { saved: true, method: 'api_key', config_path: configPath, key: maskApiKey(directKey) };
+    writeOut(asJson ? JSON.stringify(result, null, 2) : `Saved API key (${result.key}) to ${configPath}`);
+    return 0;
+  }
+
+  // RFC 8628 Browser Device Authorization Flow
+  const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
+  const client = new FablunClient({ apiKey: '', baseUrl, fetchImpl });
+  const deviceName = String(flags.device || os.hostname() || 'CLI').trim().slice(0, 48);
+  const started = await client.startCliAuth({ deviceName });
+
+  const url = started.verification_uri_complete || `${started.verification_uri}?code=${started.user_code}`;
+  const shouldOpen = !flags['no-browser'] && canAutoOpenBrowser();
+  const opened = shouldOpen ? openBrowserImpl(url) : false;
+
+  writeErr('');
+  writeErr(`  Fablun CLI Login (new Google/GitHub sign-ins include $1.00 free H3 Pro credit)`);
+  writeErr(`  Verification code:  ${started.user_code}`);
+  writeErr(`  Authorize URL:      ${url}`);
+  writeErr(
+    opened
+      ? '  Opening your browser... approve the request to finish logging in.'
+      : '  Open the URL above in any browser and approve the request.',
+  );
+  writeErr('');
+
+  const intervalMs = Math.max(1000, Number(started.interval || 2) * 1000);
+  const deadline = Date.now() + Math.max(30, Number(started.expires_in || 600)) * 1000;
+
+  while (Date.now() < deadline) {
+    await sleepImpl(intervalMs);
+    const polled = await client.pollCliAuth(started.device_code);
+
+    if (polled.status === 'pending') {
+      continue;
+    }
+    if (polled.status === 'approved' && polled.api_key) {
+      const updates = { api_key: polled.api_key };
+      if (flags['base-url']) updates.base_url = flags['base-url'];
+      saveConfigFile(updates, configPath);
+      const result = {
+        saved: true,
+        method: 'browser_device_flow',
+        config_path: configPath,
+        key: maskApiKey(polled.api_key),
+        key_id: polled.key_id || null,
+        key_name: polled.key_name || null,
+        account: polled.account || null,
+      };
+      if (asJson) {
+        writeOut(JSON.stringify(result, null, 2));
+      } else {
+        const who = polled.account?.email || polled.account?.name || 'Fablun account';
+        writeOut(`Signed in as ${who}`);
+        writeOut(`Saved dedicated CLI key (${polled.key_name || result.key}) to ${configPath}`);
+        writeOut('Both `fablun` CLI and `fablun mcp` now use this credential automatically.');
+      }
+      return 0;
+    }
+    if (polled.status === 'denied') {
+      throw new Error('CLI login request was denied in the browser.');
+    }
+    if (polled.status === 'expired' || polled.status === 'consumed') {
+      throw new Error('CLI login code expired. Run `fablun login` again.');
+    }
+  }
+
+  throw new Error('Timed out waiting for browser approval. Run `fablun login` again.');
 }
 
 export async function runCli(
@@ -117,6 +206,8 @@ export async function runCli(
     stderr = process.stderr,
     configPath = getConfigPath(),
     fetchImpl = fetch,
+    openBrowserImpl = openBrowser,
+    sleepImpl = defaultSleep,
   } = {},
 ) {
   const writeOut = (text) => stdout.write(`${text}\n`);
@@ -151,24 +242,41 @@ export async function runCli(
       return 0;
     }
 
+    if (cmd === 'login') {
+      return await handleLogin({
+        flags,
+        positionalKey: positionals[1] || '',
+        asJson,
+        configPath,
+        fetchImpl,
+        writeOut,
+        writeErr,
+        openBrowserImpl,
+        sleepImpl,
+      });
+    }
+
+    if (cmd === 'logout') {
+      clearConfigKey('api_key', configPath);
+      const result = { cleared: true, config_path: configPath };
+      writeOut(asJson ? JSON.stringify(result, null, 2) : `Removed saved API key from ${configPath}`);
+      return 0;
+    }
+
     if (cmd === 'auth') {
       const sub = positionals[1] || 'status';
       if (sub === 'login') {
-        let key = flags.key || flags['api-key'] || positionals[2] || '';
-        if (!key) {
-          if (!process.stdin.isTTY) {
-            throw new Error('Pass `--key <FABLUN_API_KEY>` in non-interactive shells.');
-          }
-          writeErr('Get an API key at https://fablun.com/console ($1.00 free H3 Pro credit on Google/GitHub sign-in).');
-          key = await promptLine('Enter Fablun API key: ');
-        }
-        if (!key) throw new Error('API key cannot be empty.');
-        const updates = { api_key: key };
-        if (flags['base-url']) updates.base_url = flags['base-url'];
-        saveConfigFile(updates, configPath);
-        const result = { saved: true, config_path: configPath, key: maskApiKey(key) };
-        writeOut(asJson ? JSON.stringify(result, null, 2) : `Saved API key (${result.key}) to ${configPath}`);
-        return 0;
+        return await handleLogin({
+          flags,
+          positionalKey: positionals[2] || '',
+          asJson,
+          configPath,
+          fetchImpl,
+          writeOut,
+          writeErr,
+          openBrowserImpl,
+          sleepImpl,
+        });
       }
       if (sub === 'logout') {
         clearConfigKey('api_key', configPath);
@@ -204,6 +312,32 @@ export async function runCli(
     }
 
     const client = makeClient(flags, configPath, fetchImpl);
+
+    if (cmd === 'upload') {
+      if (positionals[1] === 'delete' || positionals[1] === 'rm') {
+        const uploadId = positionals[2];
+        if (!uploadId) throw new Error('Usage: fablun upload delete <upload_id>');
+        const res = await client.deleteUpload(uploadId);
+        writeOut(asJson ? JSON.stringify(res, null, 2) : `Deleted upload ${uploadId}`);
+        return 0;
+      }
+      const filePath = positionals[1];
+      if (!filePath) throw new Error('Usage: fablun upload <file> [--no-cache] [--json]');
+      const res = await client.uploadMedia(filePath, { useCache: !flags['no-cache'] });
+      if (asJson) {
+        writeOut(JSON.stringify(res, null, 2));
+      } else {
+        writeOut(
+          [
+            `Upload ID: ${res.id}${res.cached ? ' (cached)' : ''}`,
+            `Kind:      ${res.kind} (${res.content_type}, ${(res.bytes / (1024 * 1024)).toFixed(2)} MiB)`,
+            `Expires:   ${Math.max(1, Math.round(((res.expires_at || 0) * 1000 - Date.now()) / 60000))} min`,
+            `URL:       ${res.url}`,
+          ].join('\n'),
+        );
+      }
+      return 0;
+    }
 
     if (cmd === 'models') {
       const res = await client.listModels({
@@ -254,6 +388,13 @@ export async function runCli(
       const prompt = flags.prompt || positionals.slice(1).join(' ');
       const shouldWait = !flags['no-wait'];
       const output = defaultOutFile(null, flags.output);
+      const useCache = !flags['no-cache'];
+      const onUpload = ({ input, bytes, cached }) => {
+        if (!asJson) {
+          const mb = (bytes / (1024 * 1024)).toFixed(2);
+          writeErr(cached ? `Reused cached upload for ${input} (${mb} MiB)` : `Uploaded ${input} (${mb} MiB)`);
+        }
+      };
 
       const created =
         cmd === 'swap'
@@ -261,6 +402,7 @@ export async function runCli(
               video: videos[0],
               refs,
               prompt,
+              mode: flags.mode,
               target: flags.target,
               resolution: flags.resolution || '480p',
               duration: flags.duration !== undefined ? Number(flags.duration) : 5,
@@ -268,6 +410,8 @@ export async function runCli(
               generateAudio: !flags['no-audio'],
               seed: flags.seed !== undefined ? Number(flags.seed) : -1,
               idempotencyKey: flags['idempotency-key'],
+              useCache,
+              onUpload,
             })
           : await client.referenceVideo({
               videos,
@@ -279,6 +423,8 @@ export async function runCli(
               generateAudio: !flags['no-audio'],
               seed: flags.seed !== undefined ? Number(flags.seed) : -1,
               idempotencyKey: flags['idempotency-key'],
+              useCache,
+              onUpload,
             });
 
       if (!shouldWait) {

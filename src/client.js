@@ -1,10 +1,13 @@
 import crypto from 'node:crypto';
 import { H3_PRO_RATES_USD_PER_SEC, PUBLIC_MODELS_SNAPSHOT } from './catalog.js';
+import { getCachedUpload, getUploadCachePath, saveCachedUpload } from './config.js';
 import {
   MAX_H3_IMAGE_REF_BYTES,
   MAX_IMAGE_BYTES,
+  detectUploadMedia,
   downloadMediaFile,
-  requirePublicHttpsMedia,
+  isHttpUrl,
+  isHttpsUrl,
   resolveImageInput,
 } from './media.js';
 import { DEFAULT_BASE_URL, USER_AGENT } from './version.js';
@@ -12,6 +15,25 @@ import { DEFAULT_BASE_URL, USER_AGENT } from './version.js';
 export const TERMINAL_STATUSES = new Set(['succeeded', 'failed', 'cancelled', 'expired']);
 export const NATIVE_VIDEO_MODELS = new Set(['h3-pro', 'h3-standard']);
 export const NATIVE_IMAGE_MODELS = new Set(['h3-image']);
+
+const SWAP_MODE_ALIASES = {
+  object: 'object_swap',
+  object_swap: 'object_swap',
+  character: 'character_swap',
+  character_swap: 'character_swap',
+  preserve_scene: 'preserve_scene',
+};
+
+export function normalizeSwapMode(mode) {
+  if (!mode) return 'preserve_scene';
+  const normalized = SWAP_MODE_ALIASES[String(mode).trim().toLowerCase()];
+  if (!normalized) {
+    throw new Error(
+      `Unsupported swap mode "${mode}". Use object (object_swap), character (character_swap), or preserve_scene.`,
+    );
+  }
+  return normalized;
+}
 
 export class FablunApiError extends Error {
   constructor(message, { status = 0, code = 'api_error', requestId = '', retryAfter = null, body = null } = {}) {
@@ -60,17 +82,24 @@ function makeIdempotencyKey(provided) {
 }
 
 export class FablunClient {
-  constructor({ apiKey = '', baseUrl = DEFAULT_BASE_URL, fetchImpl = fetch, maxRetries = 2 } = {}) {
+  constructor({
+    apiKey = '',
+    baseUrl = DEFAULT_BASE_URL,
+    fetchImpl = fetch,
+    maxRetries = 2,
+    uploadCachePath = getUploadCachePath(),
+  } = {}) {
     this.apiKey = String(apiKey || '').trim();
     this.baseUrl = String(baseUrl || DEFAULT_BASE_URL).trim().replace(/\/+$/, '').replace(/\/api\/v3$/, '');
     this.fetchImpl = fetchImpl;
     this.maxRetries = maxRetries;
+    this.uploadCachePath = uploadCachePath;
   }
 
   requireKey() {
     if (!this.apiKey) {
       throw new FablunApiError(
-        'Missing Fablun API key. Set FABLUN_API_KEY or run `fablun auth login`. Get a free $1.00 H3 Pro trial key at https://fablun.com/console',
+        'Missing Fablun API key. Run `fablun login` (browser sign-in, includes $1.00 free H3 Pro credit) or set FABLUN_API_KEY.',
         { status: 401, code: 'missing_api_key' },
       );
     }
@@ -94,7 +123,7 @@ export class FablunClient {
       'User-Agent': USER_AGENT,
       ...headers,
     };
-    if (this.apiKey) reqHeaders.Authorization = `Bearer ${this.apiKey}`;
+    if (requireAuth && this.apiKey) reqHeaders.Authorization = `Bearer ${this.apiKey}`;
     if (body !== undefined) reqHeaders['Content-Type'] = 'application/json';
     if (idempotencyKey) reqHeaders['Idempotency-Key'] = idempotencyKey;
 
@@ -149,6 +178,116 @@ export class FablunClient {
     }
   }
 
+  // --- RFC 8628 CLI Device Authorization Flow ---
+
+  async startCliAuth({ deviceName = '' } = {}) {
+    const body = deviceName ? { device_name: String(deviceName).slice(0, 80) } : {};
+    return this.request('POST', '/api/v3/cli-auth/start', { body, requireAuth: false });
+  }
+
+  async pollCliAuth(deviceCode) {
+    return this.request('POST', '/api/v3/cli-auth/poll', {
+      body: { device_code: String(deviceCode || '').trim() },
+      requireAuth: false,
+    });
+  }
+
+  // --- Decoupled Short-Lived Media Uploads (`POST /api/v3/uploads`) ---
+
+  async uploadMedia(filePath, { expectedKind = null, useCache = true } = {}) {
+    this.requireKey();
+    const media = detectUploadMedia(filePath, { expectedKind });
+    const keyFp = crypto.createHash('sha256').update(this.apiKey).digest('hex').slice(0, 12);
+    const cacheKey = `${this.baseUrl}|${keyFp}|${media.sha256}`;
+
+    if (useCache && this.uploadCachePath) {
+      const cached = getCachedUpload(cacheKey, this.uploadCachePath);
+      if (cached) {
+        return { ...cached, cached: true };
+      }
+    }
+
+    const url = `${this.baseUrl}/api/v3/uploads`;
+    let attempt = 0;
+
+    while (true) {
+      const form = new FormData();
+      form.append('file', new Blob([media.buffer], { type: media.mime }), media.filename);
+
+      const res = await this.fetchImpl(url, {
+        method: 'POST',
+        headers: {
+          Accept: 'application/json',
+          Authorization: `Bearer ${this.apiKey}`,
+          'User-Agent': USER_AGENT,
+        },
+        body: form,
+      });
+
+      const retryAfterRaw = res.headers?.get?.('retry-after');
+      const retryAfter = retryAfterRaw ? Number(retryAfterRaw) : null;
+
+      if ((res.status === 429 || res.status === 502 || res.status === 503) && attempt < this.maxRetries) {
+        attempt += 1;
+        const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
+          ? Math.min(retryAfter * 1000, 10_000)
+          : Math.min(1000 * 2 ** (attempt - 1), 8000);
+        await sleep(delayMs);
+        continue;
+      }
+
+      const text = await res.text();
+      let json = null;
+      try {
+        json = text ? JSON.parse(text) : {};
+      } catch {
+        json = null;
+      }
+
+      if (!res.ok) {
+        const errObj = json?.error || json || {};
+        const message =
+          errObj.message ||
+          errObj.detail ||
+          (text ? text.slice(0, 300) : `HTTP ${res.status} ${res.statusText}`);
+        const code = errObj.code || `http_${res.status}`;
+        const requestId = errObj.request_id || res.headers?.get?.('x-request-id') || '';
+        throw new FablunApiError(message, {
+          status: res.status,
+          code,
+          requestId,
+          retryAfter,
+          body: json,
+        });
+      }
+
+      if (useCache && this.uploadCachePath && json?.url && json?.expires_at) {
+        saveCachedUpload(cacheKey, json, this.uploadCachePath);
+      }
+      return { ...json, cached: false };
+    }
+  }
+
+  async deleteUpload(uploadId) {
+    return this.request('DELETE', `/api/v3/uploads/${encodeURIComponent(String(uploadId || '').trim())}`);
+  }
+
+  /**
+   * Resolve a media argument to an HTTPS URL: passes https:// URLs straight through,
+   * and transparently uploads local MP4/PNG/JPEG/WebP files via POST /api/v3/uploads.
+   */
+  async resolveMediaUrl(input, { label = 'Media', expectedKind = null, useCache = true, onUpload = null } = {}) {
+    const clean = String(input || '').trim();
+    if (!clean) throw new Error(`${label} cannot be empty.`);
+    if (isHttpsUrl(clean)) return clean;
+    if (isHttpUrl(clean)) {
+      throw new Error(`${label} must use https:// or a local file path (got http://).`);
+    }
+    const uploaded = await this.uploadMedia(clean, { expectedKind, useCache });
+    if (onUpload) onUpload({ input: clean, label, ...uploaded });
+    return uploaded.url;
+  }
+
   async getLimits() {
     return this.request('GET', '/api/v3/limits');
   }
@@ -178,7 +317,7 @@ export class FablunClient {
             kind: 'video',
             protocol: 'ark',
             modes: isPro
-              ? ['text-to-video', 'image-to-video', 'reference-to-video', 'precise-swap']
+              ? ['text-to-video', 'image-to-video', 'object-swap', 'character-swap', 'reference-to-video']
               : ['text-to-video', 'image-to-video'],
             resolutions: item.resolutions || ['480p', '720p'],
             durations: item.durations || [5, 10, 12],
@@ -336,13 +475,15 @@ export class FablunClient {
   }
 
   /**
-   * H3 Pro Precise Subject Swap (reference_mode="preserve_scene").
-   * Locks source video camera motion, lighting & background while replacing foreground subject.
+   * H3 Pro Video Subject Swap (object_swap / character_swap / preserve_scene).
+   * Accepts local MP4/image files (auto-uploaded via POST /api/v3/uploads) or public https:// URLs.
+   * Prompt is optional for all swap modes (server applies tuned default templates when omitted).
    */
   async swapVideo({
     video,
     refs = [],
-    prompt,
+    prompt = '',
+    mode,
     target,
     resolution = '480p',
     duration = 5,
@@ -350,26 +491,46 @@ export class FablunClient {
     generateAudio = true,
     seed = -1,
     idempotencyKey,
+    useCache = true,
+    onUpload = null,
   }) {
+    const referenceMode = normalizeSwapMode(mode);
     const cleanPrompt = String(prompt || '').trim();
-    if (!cleanPrompt) throw new Error('A prompt is required for `swap`.');
-    if (!video) throw new Error('`--video <https-url>` is required for `swap` (preserve_scene mode).');
+    if (!video) throw new Error('`--video <file-or-https-url>` is required for `swap`.');
     if (!Array.isArray(refs) || refs.length < 1 || refs.length > 4) {
-      throw new Error('Provide 1 to 4 reference images (`--ref <https-url>`) for `swap`.');
+      throw new Error('Provide 1 to 4 reference images (`--ref <file-or-https-url>`) for `swap`.');
     }
 
-    const videoUrl = requirePublicHttpsMedia(video, 'Source video (--video)');
-    const refUrls = refs.map((r, i) => requirePublicHttpsMedia(r, `Reference image #${i + 1} (--ref)`));
+    const videoUrl = await this.resolveMediaUrl(video, {
+      label: 'Source video (--video)',
+      expectedKind: 'video',
+      useCache,
+      onUpload,
+    });
+    const refUrls = [];
+    for (let i = 0; i < refs.length; i += 1) {
+      refUrls.push(
+        await this.resolveMediaUrl(refs[i], {
+          label: `Reference image #${i + 1} (--ref)`,
+          expectedKind: 'image',
+          useCache,
+          onUpload,
+        }),
+      );
+    }
 
-    const content = [
-      { type: 'text', text: cleanPrompt },
-      { type: 'video_url', video_url: { url: videoUrl }, role: 'reference_video' },
-      ...refUrls.map((url) => ({ type: 'image_url', image_url: { url }, role: 'reference_image' })),
-    ];
+    const content = [];
+    if (cleanPrompt) {
+      content.push({ type: 'text', text: cleanPrompt });
+    }
+    content.push({ type: 'video_url', video_url: { url: videoUrl }, role: 'reference_video' });
+    for (const url of refUrls) {
+      content.push({ type: 'image_url', image_url: { url }, role: 'reference_image' });
+    }
 
     const body = {
       model: 'h3-pro',
-      reference_mode: 'preserve_scene',
+      reference_mode: referenceMode,
       content,
       resolution: String(resolution).toLowerCase(),
       duration: Number(duration),
@@ -377,7 +538,7 @@ export class FablunClient {
       generate_audio: Boolean(generateAudio),
       seed: Number(seed),
     };
-    if (target && String(target).trim()) {
+    if (referenceMode !== 'character_swap' && target && String(target).trim()) {
       body.reference_target = String(target).trim().slice(0, 200);
     }
 
@@ -389,6 +550,7 @@ export class FablunClient {
 
   /**
    * H3 Pro Free Reference-to-Video (reference_mode="standard").
+   * Accepts local MP4/image files (auto-uploaded via POST /api/v3/uploads) or public https:// URLs.
    */
   async referenceVideo({
     videos = [],
@@ -400,17 +562,39 @@ export class FablunClient {
     generateAudio = true,
     seed = -1,
     idempotencyKey,
+    useCache = true,
+    onUpload = null,
   }) {
     const cleanPrompt = String(prompt || '').trim();
     if (!cleanPrompt) throw new Error('A prompt is required for `ref`.');
     if (videos.length > 2) throw new Error('At most 2 reference videos are allowed.');
     if (refs.length > 4) throw new Error('At most 4 reference images are allowed.');
     if (videos.length + refs.length < 1) {
-      throw new Error('Provide at least 1 `--ref <https-url>` image or `--video <https-url>` video.');
+      throw new Error('Provide at least 1 `--ref <file-or-https-url>` image or `--video <file-or-https-url>` video.');
     }
 
-    const videoUrls = videos.map((v, i) => requirePublicHttpsMedia(v, `Reference video #${i + 1} (--video)`));
-    const refUrls = refs.map((r, i) => requirePublicHttpsMedia(r, `Reference image #${i + 1} (--ref)`));
+    const videoUrls = [];
+    for (let i = 0; i < videos.length; i += 1) {
+      videoUrls.push(
+        await this.resolveMediaUrl(videos[i], {
+          label: `Reference video #${i + 1} (--video)`,
+          expectedKind: 'video',
+          useCache,
+          onUpload,
+        }),
+      );
+    }
+    const refUrls = [];
+    for (let i = 0; i < refs.length; i += 1) {
+      refUrls.push(
+        await this.resolveMediaUrl(refs[i], {
+          label: `Reference image #${i + 1} (--ref)`,
+          expectedKind: 'image',
+          useCache,
+          onUpload,
+        }),
+      );
+    }
 
     const content = [
       { type: 'text', text: cleanPrompt },
@@ -436,7 +620,7 @@ export class FablunClient {
   }
 
   /**
-   * Unified generation across H3 Pro, H3 Image, and all 20 Router video/image models.
+   * Unified generation across H3 Pro, H3 Image, and all Router video/image models.
    * Local image paths are automatically encoded to base64 data URIs.
    */
   async generate({

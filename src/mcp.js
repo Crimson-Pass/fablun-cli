@@ -6,7 +6,7 @@ export const MCP_TOOLS = [
   {
     name: 'fablun_list_models',
     description:
-      'List available Fablun AI video and image models (H3 Pro Precise Swap, MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, FLUX 3, GPT Image 2, etc.) with supported modes, resolutions, durations, and USD starting rates.',
+      'List available Fablun AI video and image models (H3 Pro Object/Character Swap, MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, FLUX 3, GPT Image 2, etc.) with supported modes, resolutions, durations, and USD starting rates.',
     inputSchema: {
       type: 'object',
       properties: {
@@ -35,24 +35,33 @@ export const MCP_TOOLS = [
   {
     name: 'fablun_swap_video',
     description:
-      'Run Fablun H3 Pro Precise Subject Swap (preserve_scene, $0.025/s at 480p) or Free Reference-to-Video (standard). Locks source video camera motion, lighting, and background while swapping a foreground object or character.',
+      'Run Fablun H3 Pro Video Subject Swap (object_swap / character_swap / preserve_scene, $0.025/s at 480p) or Free Reference-to-Video (standard). Accepts local file paths (auto-uploaded via /api/v3/uploads) OR public HTTPS URLs.',
     inputSchema: {
       type: 'object',
       properties: {
-        prompt: { type: 'string', description: 'Editing instruction; may reference <Picture 1> and <Video 1>.' },
+        prompt: {
+          type: 'string',
+          description: 'Editing instruction (optional for object_swap/character_swap/preserve_scene; required for standard). May reference <Picture 1> and <Video 1>.',
+        },
         reference_mode: {
           type: 'string',
-          enum: ['preserve_scene', 'standard'],
-          default: 'preserve_scene',
-          description: 'preserve_scene locks camera/lighting for exact swap; standard creates a new shot from references.',
+          enum: ['object_swap', 'character_swap', 'preserve_scene', 'standard'],
+          default: 'object_swap',
+          description: 'object_swap/preserve_scene swaps an object while locking scene/lighting; character_swap swaps the main person keeping motion/scene; standard creates a new shot from references.',
         },
-        video_url: { type: 'string', description: 'Public HTTPS MP4 URL of source video (required for preserve_scene).' },
+        video_url: {
+          type: 'string',
+          description: 'Local MP4 file path (<= 50 MiB, auto-uploaded) or public HTTPS MP4 URL of source video.',
+        },
         ref_image_urls: {
           type: 'array',
           items: { type: 'string' },
-          description: '1-4 public HTTPS image URLs (PNG/JPEG/WebP) of replacement subject/reference.',
+          description: '1-4 local image paths (PNG/JPEG/WebP <= 12 MiB, auto-uploaded) or public HTTPS image URLs.',
         },
-        reference_target: { type: 'string', description: 'Optional target object name to disambiguate swap (max 200 chars).' },
+        reference_target: {
+          type: 'string',
+          description: 'Optional target object name to disambiguate object_swap/preserve_scene (max 200 chars).',
+        },
         resolution: { type: 'string', enum: ['480p', '720p'], default: '480p' },
         duration: { type: 'integer', enum: [5, 10, 12], default: 5 },
         ratio: { type: 'string', enum: ['16:9', '9:16', '1:1', '3:4', '4:3'], default: '16:9' },
@@ -60,7 +69,6 @@ export const MCP_TOOLS = [
         wait: { type: 'boolean', default: false, description: 'If true, wait for task completion (may take 30-180s).' },
         output_path: { type: 'string', description: 'Optional local file path to save MP4 when wait=true.' },
       },
-      required: ['prompt'],
       additionalProperties: false,
     },
   },
@@ -132,23 +140,24 @@ export async function handleMcpToolCall(client, name, args = {}) {
       });
 
     case 'fablun_swap_video': {
-      const mode = args.reference_mode || 'preserve_scene';
+      const mode = args.reference_mode || 'object_swap';
       const created =
-        mode === 'preserve_scene'
-          ? await client.swapVideo({
-              video: args.video_url,
+        mode === 'standard'
+          ? await client.referenceVideo({
+              videos: args.video_url ? [args.video_url] : [],
               refs: args.ref_image_urls || [],
               prompt: args.prompt,
-              target: args.reference_target,
               resolution: args.resolution || '480p',
               duration: args.duration ?? 5,
               ratio: args.ratio || '16:9',
               generateAudio: args.generate_audio !== false,
             })
-          : await client.referenceVideo({
-              videos: args.video_url ? [args.video_url] : [],
+          : await client.swapVideo({
+              video: args.video_url,
               refs: args.ref_image_urls || [],
-              prompt: args.prompt,
+              prompt: args.prompt || '',
+              mode,
+              target: args.reference_target,
               resolution: args.resolution || '480p',
               duration: args.duration ?? 5,
               ratio: args.ratio || '16:9',
