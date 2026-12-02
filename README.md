@@ -157,6 +157,15 @@ claude mcp add fablun -- npx -y fablun mcp
 
 *(Optionally add `"env": { "FABLUN_API_KEY": "sk-fablun-..." }` if not using `fablun login`.)*
 
+### Browse & Test on Glama
+
+[![Fablun MCP server](https://glama.ai/mcp/servers/Crimson-Pass/fablun-cli/badges/score.svg)](https://glama.ai/mcp/servers/Crimson-Pass/fablun-cli)
+
+View the [Fablun MCP server listing on Glama](https://glama.ai/mcp/servers/Crimson-Pass/fablun-cli) to:
+
+- Browse all 6 exposed MCP tools, schemas, and repository quality scores
+- Test the server online using [Glama MCP Inspector](https://glama.ai/mcp/inspector) before installing
+
 ---
 
 ## Supported Models
