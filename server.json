@@ -1,0 +1,52 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.Crimson-Pass/fablun-cli",
+  "title": "Fablun AI Video & Image",
+  "description": "Pay-as-you-go AI video & image generation and H3 Pro video swap across 20 frontier models.",
+  "version": "0.2.2",
+  "icons": [
+    {
+      "src": "https://fablun.com/assets/fablun-apple-touch-05-13d28dd1d1d1c2b5.png",
+      "mimeType": "image/png"
+    }
+  ],
+  "repository": {
+    "url": "https://github.com/Crimson-Pass/fablun-cli",
+    "source": "github"
+  },
+  "websiteUrl": "https://fablun.com",
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "fablun",
+      "version": "0.2.2",
+      "transport": {
+        "type": "stdio"
+      },
+      "packageArguments": [
+        {
+          "type": "positional",
+          "value": "mcp",
+          "isRequired": true,
+          "description": "Start Fablun in MCP stdio server mode."
+        }
+      ],
+      "environmentVariables": [
+        {
+          "name": "FABLUN_API_KEY",
+          "description": "Optional Fablun API key from https://fablun.com/dashboard (listing models and quoting work keyless).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "FABLUN_BASE_URL",
+          "description": "Optional custom Fablun API base URL.",
+          "default": "https://fablun.com",
+          "isRequired": false,
+          "isSecret": false
+        }
+      ]
+    }
+  ]
+}
