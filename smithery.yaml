@@ -1,0 +1,22 @@
+startCommand:
+  type: stdio
+  configSchema:
+    type: object
+    properties:
+      fablunApiKey:
+        type: string
+        title: Fablun API Key
+        description: Optional Fablun API key from https://fablun.com/dashboard (listing models and quoting work without a key; new Google/GitHub sign-ins include $1.00 free H3 Pro credit).
+      fablunBaseUrl:
+        type: string
+        default: https://fablun.com
+        description: Optional custom Fablun API base URL.
+  commandFunction: |-
+    (config) => ({
+      command: "npx",
+      args: ["-y", "fablun", "mcp"],
+      env: {
+        ...(config.fablunApiKey ? { FABLUN_API_KEY: config.fablunApiKey } : {}),
+        ...(config.fablunBaseUrl ? { FABLUN_BASE_URL: config.fablunBaseUrl } : {})
+      }
+    })
