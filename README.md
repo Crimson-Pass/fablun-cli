@@ -1,8 +1,8 @@
 # fablun
 
-Official zero-dependency **CLI**, **Agent Skill (`SKILL.md`)**, and **lightweight MCP server** for [Fablun](https://fablun.com) — one API key & shared USD balance for **H3 Pro Object & Character Video Swap (`$0.025/s`)** plus **19 live frontier video & image models** (MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, FLUX 3, GPT Image 2, Nano Banana).
+Official zero-dependency **CLI**, **Agent Skill (`SKILL.md`)**, and **lightweight MCP server** for [Fablun](https://fablun.com/?utm_source=github&utm_medium=mcp&utm_campaign=fablun_cli) — one API key & shared USD balance for **H3 Pro Object & Character Video Swap (`$0.025/s`)** plus **19 live frontier video & image models** (MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, FLUX 3, GPT Image 2, Nano Banana).
 
-> **Try free:** Run `npx -y fablun init` (or `fablun login`) with Google or GitHub to claim **$1.00 free H3 Pro credit** (~8 free 5s swaps, no card required). Top up pay-as-you-go from `$5` at [fablun.com/topup](https://fablun.com/topup) to unlock all 19 models — no monthly subscription, 100% auto-refund on failed or cancelled jobs.
+> **Try free:** Run `npx -y fablun init` (or `fablun login`) with Google or GitHub to claim **$1.00 free H3 Pro credit** (~8 free 5s swaps, no card required). Top up pay-as-you-go from `$5` at [fablun.com/console#billing](https://fablun.com/console?utm_source=github&utm_medium=mcp&utm_campaign=fablun_cli#billing) to unlock all 19 models — no monthly subscription, 100% auto-refund on failed or cancelled jobs.
 
 ---
 
@@ -176,7 +176,7 @@ View the [Fablun MCP server listing on Glama](https://glama.ai/mcp/servers/Crims
 | **Video (Unified API)** | `magi-2`, `seedance-2.5`, `seedance-2.5-flash`, `seedance-2.0`, `seedance-2.0-fast`, `kling-4.0`, `kling-3-pro`, `veo-3.1`, `veo-3.1-fast`, `veo-3.1-lite`, `gemini-omni-1.2-flash` |
 | **Image (Unified API)** | `flux-3`, `gpt-image-2`, `nano-banana-2.1`, `nano-banana-pro`, `kling-image-4.0`, `seedream-5.5` |
 
-Full API documentation: [fablun.com/docs](https://fablun.com/docs)
+Full API documentation: [fablun.com/docs](https://fablun.com/docs?utm_source=github&utm_medium=mcp&utm_campaign=fablun_cli)
 
 ## License
 
