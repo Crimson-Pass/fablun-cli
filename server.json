@@ -1,9 +1,9 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.Crimson-Pass/fablun-cli",
-  "title": "Fablun AI Video & Image",
-  "description": "Pay-as-you-go AI video & image generation and H3 Pro video swap across 20 frontier models.",
-  "version": "0.2.2",
+  "title": "Fablun Video Object Swap & AI Video MCP",
+  "description": "Video object/character swap ($0.025/s) & 19-model AI video MCP (H3 Pro, Kling, Veo, Seedance).",
+  "version": "0.3.0",
   "icons": [
     {
       "src": "https://fablun.com/assets/fablun-apple-touch-05-13d28dd1d1d1c2b5.png",
@@ -20,7 +20,8 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "fablun",
-      "version": "0.2.2",
+      "version": "0.3.0",
+      "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
       },
@@ -29,13 +30,13 @@
           "type": "positional",
           "value": "mcp",
           "isRequired": true,
-          "description": "Start Fablun in MCP stdio server mode."
+          "description": "Start Fablun in anti-timeout MCP stdio server mode."
         }
       ],
       "environmentVariables": [
         {
           "name": "FABLUN_API_KEY",
-          "description": "Optional Fablun API key from https://fablun.com/dashboard (listing models and quoting work keyless).",
+          "description": "Optional Fablun API key from https://fablun.com/console#keys (listing models and quoting work keyless; pay-as-you-go from $10).",
           "isRequired": false,
           "isSecret": true
         },

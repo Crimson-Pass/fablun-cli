@@ -1,5 +1,7 @@
 import { spawnSync } from 'node:child_process';
 import os from 'node:os';
+import { executeBatchSwap, loadBatchSwapJobs, planBatchSwap } from './batch.js';
+import { MIN_TOPUP_USD } from './catalog.js';
 import { FablunApiError, FablunClient } from './client.js';
 import {
   clearConfigKey,
@@ -12,7 +14,11 @@ import {
 } from './config.js';
 import {
   formatBalanceSummary,
+  formatBatchPlanSummary,
+  formatBatchResultSummary,
+  formatComparisonTable,
   formatHelp,
+  formatMcpConfig,
   formatModelsTable,
   formatQuoteSummary,
   formatTaskSummary,
@@ -39,6 +45,10 @@ const BOOLEAN_FLAGS = new Set([
   'live',
   'force',
   'no-skill',
+  'dry-run',
+  'compare',
+  'print-config',
+  'no-manifest',
 ]);
 
 const MULTI_FLAGS = new Set(['ref', 'video']);
@@ -169,7 +179,7 @@ async function handleLogin({
   const opened = shouldOpen ? openBrowserImpl(url) : false;
 
   writeErr('');
-  writeErr('  Fablun CLI Login (new Google/GitHub sign-ins include $1.00 free H3 Pro credit)');
+  writeErr('  Fablun CLI Login (Production Video Object/Character Swap · $0.025/s)');
   writeErr(`  Verification code:  ${started.user_code}`);
   writeErr(`  Authorize URL:      ${url}`);
   writeErr(
@@ -212,7 +222,7 @@ async function handleLogin({
         writeOut(`Saved dedicated CLI key (${polled.key_name || result.key}) to ${configPath}`);
         if (balance) {
           writeOut('');
-          writeOut(formatBalanceSummary(balance));
+          writeOut(formatBalanceSummary(balance, { baseUrl }));
         }
         writeOut('Both `fablun` CLI and `fablun mcp` now use this credential automatically.');
       }
@@ -239,6 +249,8 @@ async function handleWhoami({ flags, asJson, configPath, fetchImpl, writeOut }) 
     source,
     base_url: baseUrl,
     config_path: configPath,
+    console_url: `${baseUrl}/console#keys`,
+    billing_url: `${baseUrl}/console#billing`,
     ...(balance ? { balance } : {}),
   };
   if (asJson) {
@@ -250,12 +262,172 @@ async function handleWhoami({ flags, asJson, configPath, fetchImpl, writeOut }) 
       `Base URL:      ${result.base_url}`,
       `Config File:   ${result.config_path}`,
     ];
+    if (!result.authenticated) {
+      lines.push(`Next Step:     Run \`fablun login\` or create a key at ${result.console_url}`);
+    }
     if (balance) {
-      lines.push('', formatBalanceSummary(balance));
+      lines.push('', formatBalanceSummary(balance, { baseUrl }));
     }
     writeOut(lines.join('\n'));
   }
   return 0;
+}
+
+async function handleDoctor({ flags, asJson, configPath, fetchImpl, writeOut }) {
+  const { apiKey, source } = resolveApiKey(flags['api-key'], configPath);
+  const baseUrl = resolveBaseUrl(flags['base-url'], configPath);
+  const nodeVersion = process.version;
+  const [major, minor] = nodeVersion.replace(/^v/, '').split('.').map(Number);
+  const nodeOk = major > 18 || (major === 18 && minor >= 17);
+
+  const report = {
+    ok: false,
+    version: VERSION,
+    node_version: nodeVersion,
+    node_supported: nodeOk,
+    base_url: baseUrl,
+    config_path: configPath,
+    authenticated: Boolean(apiKey),
+    key: maskApiKey(apiKey),
+    key_source: source,
+    api_reachable: null,
+    latency_ms: null,
+    balance: null,
+    limits: null,
+    console_url: `${baseUrl}/console#keys`,
+    billing_url: `${baseUrl}/console#billing`,
+    next_steps: [],
+  };
+
+  if (!apiKey) {
+    report.next_steps.push(`Run \`fablun login\` (browser sign-in) or create a key at ${report.console_url}.`);
+  } else {
+    const client = new FablunClient({ apiKey, baseUrl, fetchImpl, maxRetries: 0 });
+    const t0 = Date.now();
+    try {
+      const [balRes, limRes] = await Promise.allSettled([client.getBalance(), client.getLimits()]);
+      report.latency_ms = Date.now() - t0;
+      if (balRes.status === 'fulfilled') {
+        report.api_reachable = true;
+        report.balance = balRes.value;
+      } else {
+        report.api_reachable = false;
+        report.api_error = balRes.reason?.message || String(balRes.reason);
+      }
+      if (limRes.status === 'fulfilled') {
+        report.api_reachable = true;
+        report.limits = limRes.value;
+      }
+      const bal = report.balance;
+      const generalMicros =
+        typeof bal?.general_available_micros === 'number'
+          ? bal.general_available_micros
+          : Number(bal?.cash_available_micros || 0) + Number(bal?.plan_available_micros || 0);
+      const h3Micros = Number(bal?.h3_pro_trial_available_micros || 0);
+      if (report.api_reachable && generalMicros + h3Micros <= 0) {
+        report.next_steps.push(
+          `Top up pay-as-you-go balance from $${MIN_TOPUP_USD} at ${report.billing_url} (no subscription, never expires).`,
+        );
+      }
+    } catch (err) {
+      report.latency_ms = Date.now() - t0;
+      report.api_reachable = false;
+      report.api_error = err.message;
+      report.next_steps.push(`Check API key at ${report.console_url} or re-run \`fablun login\`.`);
+    }
+  }
+
+  report.ok = Boolean(nodeOk && report.authenticated && report.api_reachable);
+
+  if (asJson) {
+    writeOut(JSON.stringify(report, null, 2));
+  } else {
+    const lines = [
+      `fablun doctor (v${VERSION})`,
+      `  Node.js:       ${nodeVersion} (${nodeOk ? 'ok' : 'requires >=18.17.0'})`,
+      `  Auth:          ${report.authenticated ? `ok (${report.key} via ${report.key_source})` : 'missing API key'}`,
+      `  API Endpoint:  ${baseUrl}${report.latency_ms !== null ? ` (${report.api_reachable ? `reachable, ${report.latency_ms}ms` : `error: ${report.api_error}`})` : ''}`,
+    ];
+    if (report.limits) {
+      lines.push(
+        `  Limits:        ${report.limits.requests_per_minute} RPM · ${report.limits.max_concurrent_tasks} concurrent (${report.limits.running_tasks} running / ${report.limits.queued_tasks} queued)`,
+      );
+    }
+    if (report.balance) {
+      lines.push('', formatBalanceSummary(report.balance, { baseUrl }));
+    }
+    if (report.next_steps.length > 0) {
+      lines.push('', 'Next steps:');
+      for (const s of report.next_steps) lines.push(`  - ${s}`);
+    } else if (report.ok) {
+      lines.push('', 'Status: Ready for production swaps & MCP calls.');
+    }
+    writeOut(lines.join('\n'));
+  }
+
+  return report.ok ? 0 : 1;
+}
+
+async function handleBatchSwap({ positionals, flags, asJson, client, writeOut, writeErr }) {
+  const manifestPath = flags.batch || positionals[1] || null;
+  const videos = Array.isArray(flags.video) ? flags.video : flags.video ? [flags.video] : [];
+  const refs = Array.isArray(flags.ref) ? flags.ref : flags.ref ? [flags.ref] : [];
+  const outDir = flags['out-dir'] || flags.output || './fablun-swaps';
+
+  const jobs = loadBatchSwapJobs({
+    manifestPath,
+    defaultVideo: videos[0] || '',
+    inlineRefs: refs,
+    outDir,
+    defaults: {
+      mode: flags.mode || 'object',
+      target: flags.target || '',
+      prompt: flags.prompt || '',
+      resolution: flags.resolution || '480p',
+      duration: flags.duration !== undefined ? Number(flags.duration) : 5,
+      ratio: flags.ratio || flags['aspect-ratio'] || '16:9',
+      generateAudio: !flags['no-audio'],
+    },
+  });
+
+  const plan = planBatchSwap(jobs);
+
+  if (flags['dry-run']) {
+    writeOut(asJson ? JSON.stringify({ dry_run: true, ...plan }, null, 2) : formatBatchPlanSummary(plan));
+    return 0;
+  }
+
+  if (!asJson) {
+    writeErr(
+      `Starting batch swap: ${plan.count} job(s), est. $${plan.total_estimated_usd.toFixed(3)} USD (concurrency=${flags.concurrency || 2})...`,
+    );
+  }
+
+  const summary = await executeBatchSwap(client, plan, {
+    concurrency: flags.concurrency ? Number(flags.concurrency) : 2,
+    wait: !flags['no-wait'],
+    pollIntervalMs: flags['poll-ms'] ? Number(flags['poll-ms']) : 3000,
+    timeoutMs: flags['timeout-s'] ? Number(flags['timeout-s']) * 1000 : 900_000,
+    useCache: !flags['no-cache'],
+    outDir,
+    writeManifest: !flags['no-manifest'],
+    onEvent: (ev) => {
+      if (asJson) return;
+      if (ev.type === 'upload') {
+        const mb = (ev.bytes / (1024 * 1024)).toFixed(2);
+        writeErr(ev.cached ? `  [cache] Reused ${ev.input} (${mb} MiB)` : `  [upload] ${ev.input} (${mb} MiB)`);
+      } else if (ev.type === 'submitted') {
+        writeErr(`  [submitted #${ev.index}] ${ev.sku} -> ${ev.task_id} (est. $${ev.estimated_usd.toFixed(3)})`);
+      } else if (ev.type === 'completed') {
+        writeErr(`  [done #${ev.index}] ${ev.sku}: ${ev.status} (${ev.elapsed_seconds}s)`);
+      } else if (ev.type === 'error') {
+        writeErr(`  [error #${ev.index}] ${ev.sku}: ${ev.error}`);
+      }
+    },
+  });
+
+  writeOut(asJson ? JSON.stringify(summary, null, 2) : formatBatchResultSummary(summary));
+  return summary.failed > 0 || summary.aborted ? 1 : 0;
 }
 
 export async function runCli(
@@ -297,6 +469,11 @@ export async function runCli(
 
   try {
     if (cmd === 'mcp') {
+      if (flags['print-config']) {
+        const target = flags.client || positionals[1] || 'all';
+        writeOut(formatMcpConfig(target));
+        return 0;
+      }
       const client = makeClient(flags, configPath, fetchImpl);
       await runMcpServer({ client });
       return 0;
@@ -342,7 +519,11 @@ export async function runCli(
         writeOut(JSON.stringify(summary, null, 2));
       } else {
         writeOut('');
-        writeOut('Fablun is ready! Try: fablun swap --mode object --video ./clip.mp4 --ref ./product.png -o swapped.mp4');
+        writeOut('Fablun is ready!');
+        writeOut('  Swap a product:   fablun swap --mode object --video ./clip.mp4 --ref ./sku.png --target "coffee mug" -o swapped.mp4');
+        writeOut('  Bulk SKU swap:    fablun batch-swap ./skus.csv --video ./clip.mp4 --dry-run');
+        writeOut('  Add to Claude:    claude mcp add fablun -- npx -y fablun mcp');
+        writeOut('  Manage billing:   https://fablun.com/console#billing ($10+ pay-as-you-go)');
       }
       return 0;
     }
@@ -363,6 +544,10 @@ export async function runCli(
 
     if (cmd === 'whoami') {
       return await handleWhoami({ flags, asJson, configPath, fetchImpl, writeOut });
+    }
+
+    if (cmd === 'doctor') {
+      return await handleDoctor({ flags, asJson, configPath, fetchImpl, writeOut });
     }
 
     if (cmd === 'logout') {
@@ -403,7 +588,7 @@ export async function runCli(
 
     if (cmd === 'balance') {
       const bal = await client.getBalance();
-      writeOut(asJson ? JSON.stringify(bal, null, 2) : formatBalanceSummary(bal));
+      writeOut(asJson ? JSON.stringify(bal, null, 2) : formatBalanceSummary(bal, { baseUrl: client.baseUrl }));
       return 0;
     }
 
@@ -454,7 +639,7 @@ export async function runCli(
           `Running / Queue: ${res.running_tasks} / ${res.queued_tasks}`,
         ];
         if (res.balance) {
-          lines.push('', formatBalanceSummary(res.balance));
+          lines.push('', formatBalanceSummary(res.balance, { baseUrl: client.baseUrl }));
         }
         writeOut(lines.join('\n'));
       }
@@ -463,19 +648,40 @@ export async function runCli(
 
     if (cmd === 'quote') {
       const model = positionals[1] || flags.model;
-      if (!model) throw new Error('Usage: fablun quote <model> [--resolution ...] [--duration ...] [--ratio ...]');
+      const duration = flags.duration !== undefined ? Number(flags.duration) : undefined;
+      if (flags.compare && !model) {
+        const cmp = client.quoteComparison({ duration: duration ?? 5 });
+        writeOut(asJson ? JSON.stringify(cmp, null, 2) : formatComparisonTable(cmp));
+        return 0;
+      }
+      if (!model) {
+        throw new Error('Usage: fablun quote <model> [--resolution ...] [--duration ...] [--ratio ...] | fablun quote --compare');
+      }
       const res = await client.quote({
         model,
         mode: flags.mode,
         resolution: flags.resolution,
-        duration: flags.duration !== undefined ? Number(flags.duration) : undefined,
+        duration,
         aspectRatio: flags['aspect-ratio'] || flags.ratio,
         prompt: flags.prompt,
         image: flags.image,
         lastImage: flags['last-image'],
       });
+      if (flags.compare) {
+        const cmp = client.quoteComparison({ duration: duration ?? 5 });
+        writeOut(
+          asJson
+            ? JSON.stringify({ quote: res, comparison: cmp }, null, 2)
+            : `${formatQuoteSummary(res)}\n\n${formatComparisonTable(cmp)}`,
+        );
+        return 0;
+      }
       writeOut(asJson ? JSON.stringify(res, null, 2) : formatQuoteSummary(res));
       return 0;
+    }
+
+    if (cmd === 'batch-swap' || (cmd === 'swap' && flags.batch)) {
+      return await handleBatchSwap({ positionals, flags, asJson, client, writeOut, writeErr });
     }
 
     if (cmd === 'swap' || cmd === 'ref') {
@@ -681,16 +887,21 @@ export async function runCli(
                 status: err.status,
                 request_id: err.requestId,
                 retryable: err.retryable,
+                ...(err.consoleUrl ? { console_url: err.consoleUrl } : {}),
                 ...(err.topupUrl ? { topup_url: err.topupUrl } : {}),
-                ...(err.freeCreditScope ? { free_credit_scope: err.freeCreditScope } : {}),
+                ...(err.minTopupUsd ? { min_topup_usd: err.minTopupUsd } : {}),
+                ...(err.nextAction ? { next_action: err.nextAction } : {}),
               },
             }
           : { error: { code: 'cli_error', message: err.message } };
       writeOut(JSON.stringify(payload, null, 2));
     } else if (err instanceof FablunApiError) {
       writeErr(`Error (${err.status || err.code}): ${err.message}${err.requestId ? ` [request_id=${err.requestId}]` : ''}`);
+      if (err.status === 401 && err.consoleUrl) {
+        writeErr(`Authenticate: run \`fablun login\` or create a key at ${err.consoleUrl}`);
+      }
       if (err.status === 402 && err.topupUrl) {
-        writeErr(`Top up ($5+, no subscription): ${err.topupUrl}`);
+        writeErr(`Top up ($${err.minTopupUsd || MIN_TOPUP_USD}+ pay-as-you-go, no subscription): ${err.topupUrl}`);
         writeErr('Check remaining balance anytime with `fablun balance`.');
       }
     } else {

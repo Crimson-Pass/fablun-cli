@@ -1,5 +1,11 @@
 import crypto from 'node:crypto';
-import { H3_PRO_RATES_USD_PER_SEC, PUBLIC_MODELS_SNAPSHOT } from './catalog.js';
+import {
+  H3_PRO_RATES_USD_PER_SEC,
+  MIN_TOPUP_USD,
+  PUBLIC_MODELS_SNAPSHOT,
+  buildSwapComparison,
+  estimateH3ProCost,
+} from './catalog.js';
 import { getCachedUpload, getUploadCachePath, saveCachedUpload } from './config.js';
 import {
   MAX_H3_IMAGE_REF_BYTES,
@@ -45,7 +51,10 @@ export class FablunApiError extends Error {
       retryAfter = null,
       body = null,
       retryable = null,
+      consoleUrl = null,
       topupUrl = null,
+      minTopupUsd = null,
+      nextAction = null,
       freeCreditScope = null,
     } = {},
   ) {
@@ -57,7 +66,10 @@ export class FablunApiError extends Error {
     this.retryAfter = retryAfter;
     this.body = body;
     this.retryable = retryable !== null ? Boolean(retryable) : status === 429 || status === 502 || status === 503;
+    this.consoleUrl = consoleUrl;
     this.topupUrl = topupUrl;
+    this.minTopupUsd = minTopupUsd;
+    this.nextAction = nextAction;
     this.freeCreditScope = freeCreditScope;
   }
 }
@@ -79,6 +91,24 @@ export function formatMicrosUsd(micros) {
   if (usd < 0.01) return `$${usd.toFixed(4).replace(/0+$/, '').replace(/\.$/, '')}`;
   if (usd < 1) return `$${usd.toFixed(3).replace(/0+$/, '').replace(/\.$/, '')}`;
   return `$${usd.toFixed(2)}`;
+}
+
+export function getTaskCostUsd(task) {
+  const micros =
+    task?.billing?.display_charged_micros ??
+    task?.billing?.display_amount_micros ??
+    task?.billing?.amount_micros;
+  if (typeof micros === 'number' && Number.isFinite(micros)) {
+    return Number((micros / 1_000_000).toFixed(4));
+  }
+  return null;
+}
+
+export function getTaskMediaUrl(task) {
+  if (!task || typeof task !== 'object') return null;
+  if (task?.content?.video_url) return task.content.video_url;
+  if (task?.image_url && !String(task.id || '').startsWith('gen_')) return task.image_url;
+  return null;
 }
 
 function sleep(ms) {
@@ -111,13 +141,82 @@ export class FablunClient {
     this.uploadCachePath = uploadCachePath;
   }
 
+  get consoleKeysUrl() {
+    return `${this.baseUrl}/console#keys`;
+  }
+
+  get billingUrl() {
+    return `${this.baseUrl}/console#billing`;
+  }
+
   requireKey() {
     if (!this.apiKey) {
       throw new FablunApiError(
-        'Missing Fablun API key. Run `fablun login` (browser sign-in, includes $1.00 free H3 Pro credit) or set FABLUN_API_KEY.',
-        { status: 401, code: 'missing_api_key' },
+        `Missing Fablun API key. Run \`fablun login\` (browser sign-in) or create a key at ${this.consoleKeysUrl} and set FABLUN_API_KEY.`,
+        {
+          status: 401,
+          code: 'missing_api_key',
+          retryable: false,
+          consoleUrl: this.consoleKeysUrl,
+          nextAction: `Run \`fablun login\` in a terminal or create an API key at ${this.consoleKeysUrl} and export FABLUN_API_KEY.`,
+        },
       );
     }
+  }
+
+  buildHttpError(res, text, json) {
+    const errObj = json?.error || json || {};
+    let message =
+      errObj.message ||
+      errObj.detail ||
+      (text ? text.slice(0, 300) : `HTTP ${res.status} ${res.statusText}`);
+    const code = errObj.code || `http_${res.status}`;
+    const requestId = errObj.request_id || res.headers?.get?.('x-request-id') || '';
+    const retryAfterRaw = res.headers?.get?.('retry-after');
+    const retryAfter = retryAfterRaw ? Number(retryAfterRaw) : null;
+
+    if (res.status === 401) {
+      const nextAction = `Verify your API key at ${this.consoleKeysUrl} or re-authenticate with \`fablun login\`.`;
+      return new FablunApiError(`${message} (${nextAction})`, {
+        status: 401,
+        code,
+        requestId,
+        retryAfter,
+        body: json,
+        retryable: false,
+        consoleUrl: this.consoleKeysUrl,
+        nextAction,
+      });
+    }
+
+    if (res.status === 402) {
+      const topupUrl = errObj.topup_url || this.billingUrl;
+      const nextAction = `Stop retrying. Top up pay-as-you-go balance from $${MIN_TOPUP_USD} at ${topupUrl} (no subscription, never expires, 100% auto-refund on failed/cancelled jobs).`;
+      if (!/console#billing|topup/i.test(message)) {
+        message += ` (Top up pay-as-you-go from $${MIN_TOPUP_USD} at ${topupUrl}; no subscription, 100% auto-refund on failures.)`;
+      }
+      return new FablunApiError(message, {
+        status: 402,
+        code,
+        requestId,
+        retryAfter,
+        body: json,
+        retryable: false,
+        consoleUrl: this.consoleKeysUrl,
+        topupUrl,
+        minTopupUsd: MIN_TOPUP_USD,
+        nextAction,
+      });
+    }
+
+    return new FablunApiError(message, {
+      status: res.status,
+      code,
+      requestId,
+      retryAfter,
+      body: json,
+      retryable: res.status === 429 || res.status === 502 || res.status === 503,
+    });
   }
 
   async request(method, apiPath, { body, headers = {}, idempotencyKey, query, requireAuth = true } = {}) {
@@ -157,9 +256,10 @@ export class FablunClient {
 
       if ((res.status === 429 || res.status === 502 || res.status === 503) && attempt < this.maxRetries) {
         attempt += 1;
-        const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(retryAfter * 1000, 10_000)
-          : Math.min(1000 * 2 ** (attempt - 1), 8000);
+        const delayMs =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, 10_000)
+            : Math.min(1000 * 2 ** (attempt - 1), 8000);
         await sleep(delayMs);
         continue;
       }
@@ -173,29 +273,7 @@ export class FablunClient {
       }
 
       if (!res.ok) {
-        const errObj = json?.error || json || {};
-        let message =
-          errObj.message ||
-          errObj.detail ||
-          (text ? text.slice(0, 300) : `HTTP ${res.status} ${res.statusText}`);
-        const code = errObj.code || `http_${res.status}`;
-        const requestId = errObj.request_id || res.headers?.get?.('x-request-id') || '';
-        const isBilling402 = res.status === 402;
-        const topupUrl = isBilling402 ? `${this.baseUrl}/topup` : null;
-        const freeCreditScope = isBilling402 ? 'h3-pro' : null;
-        if (isBilling402 && !apiPath.includes('/contents/generations/')) {
-          message += ` (Note: $1.00 free signup credit is for h3-pro only; top up from $5 at ${topupUrl} to unlock all models.)`;
-        }
-        throw new FablunApiError(message, {
-          status: res.status,
-          code,
-          requestId,
-          retryAfter,
-          body: json,
-          retryable: res.status === 429 || res.status === 502 || res.status === 503,
-          topupUrl,
-          freeCreditScope,
-        });
+        throw this.buildHttpError(res, text, json);
       }
 
       return json ?? {};
@@ -253,9 +331,10 @@ export class FablunClient {
 
       if ((res.status === 429 || res.status === 502 || res.status === 503) && attempt < this.maxRetries) {
         attempt += 1;
-        const delayMs = Number.isFinite(retryAfter) && retryAfter > 0
-          ? Math.min(retryAfter * 1000, 10_000)
-          : Math.min(1000 * 2 ** (attempt - 1), 8000);
+        const delayMs =
+          Number.isFinite(retryAfter) && retryAfter > 0
+            ? Math.min(retryAfter * 1000, 10_000)
+            : Math.min(1000 * 2 ** (attempt - 1), 8000);
         await sleep(delayMs);
         continue;
       }
@@ -269,24 +348,7 @@ export class FablunClient {
       }
 
       if (!res.ok) {
-        const errObj = json?.error || json || {};
-        const message =
-          errObj.message ||
-          errObj.detail ||
-          (text ? text.slice(0, 300) : `HTTP ${res.status} ${res.statusText}`);
-        const code = errObj.code || `http_${res.status}`;
-        const requestId = errObj.request_id || res.headers?.get?.('x-request-id') || '';
-        const isBilling402 = res.status === 402;
-        throw new FablunApiError(message, {
-          status: res.status,
-          code,
-          requestId,
-          retryAfter,
-          body: json,
-          retryable: res.status === 429 || res.status === 502 || res.status === 503,
-          topupUrl: isBilling402 ? `${this.baseUrl}/topup` : null,
-          freeCreditScope: isBilling402 ? 'h3-pro' : null,
-        });
+        throw this.buildHttpError(res, text, json);
       }
 
       if (useCache && this.uploadCachePath && json?.url && json?.expires_at) {
@@ -442,32 +504,33 @@ export class FablunClient {
     return { source, count: models.length, models };
   }
 
+  quoteComparison({ duration = 5 } = {}) {
+    return buildSwapComparison(duration);
+  }
+
   async quote({ model, mode, resolution, duration, aspectRatio, prompt, image, lastImage }) {
     const slug = String(model || '').trim();
     if (!slug) throw new Error('Model is required for quote.');
 
     if (NATIVE_VIDEO_MODELS.has(slug)) {
-      const res = (resolution || '480p').toLowerCase();
-      const dur = Number(duration ?? 5);
-      const rate = H3_PRO_RATES_USD_PER_SEC[res];
-      if (!rate) throw new Error(`Unsupported resolution "${resolution}" for ${slug}. Use 480p or 720p.`);
-      if (![5, 10, 12].includes(dur)) {
-        throw new Error(`Unsupported duration "${dur}" for ${slug}. Use 5, 10, or 12.`);
-      }
-      const total = Number((rate * dur).toFixed(4));
+      const est = estimateH3ProCost(resolution || '480p', duration ?? 5);
       return {
         model: slug,
         protocol: 'ark',
-        mode: mode || 'text-to-video',
-        resolution: res,
-        duration: dur,
+        mode: mode || 'object_swap',
+        resolution: est.resolution,
+        duration: est.duration,
         aspect_ratio: aspectRatio || '16:9',
         currency: 'USD',
-        rate_per_second_usd: rate,
-        estimated_usd: total,
-        amount_micros: Math.round(total * 1_000_000),
+        rate_per_second_usd: est.rate_per_second_usd,
+        estimated_usd: est.estimated_usd,
+        amount_micros: est.amount_micros,
+        cost_per_100_clips_usd: Number((est.estimated_usd * 100).toFixed(2)),
+        min_topup_usd: MIN_TOPUP_USD,
+        auto_refund_on_failure: true,
+        billing_url: this.billingUrl,
         source: 'published_rate',
-        note: 'New Google/GitHub signups include $1.00 free H3 Pro credit (~8x 5s 480p swaps).',
+        note: `Pay-as-you-go from $${MIN_TOPUP_USD} at ${this.billingUrl} · 12-18x cheaper than fal Recast · 100% auto-refund on failed/cancelled jobs.`,
       };
     }
 
@@ -803,7 +866,10 @@ export class FablunClient {
     return this.request('POST', `/api/v3/images/tasks/${encodeURIComponent(taskId)}/cancel`);
   }
 
-  async waitForTask(taskId, { pollIntervalMs = 3000, timeoutMs = 900_000, onProgress } = {}) {
+  async waitForTask(
+    taskId,
+    { pollIntervalMs = 3000, timeoutMs = 900_000, returnOnTimeout = false, onProgress } = {},
+  ) {
     const start = Date.now();
     let pollCount = 0;
 
@@ -814,17 +880,24 @@ export class FablunClient {
       if (onProgress) onProgress({ task, pollCount, elapsedSec });
 
       if (TERMINAL_STATUSES.has(task.status)) {
-        return task;
+        return returnOnTimeout ? { task, timedOut: false, done: true, elapsedSec, pollCount } : task;
       }
 
-      if (Date.now() - start >= timeoutMs) {
+      const remainingMs = timeoutMs - (Date.now() - start);
+      if (remainingMs <= 0) {
+        if (returnOnTimeout) {
+          return { task, timedOut: true, done: false, elapsedSec, pollCount };
+        }
         throw new Error(
           `Timed out after ${elapsedSec}s waiting for task ${taskId} (last status: ${task.status}). Check later with \`fablun status ${taskId}\`.`,
         );
       }
 
-      const waitMs = Math.max(1000, Number(task.poll_after_seconds ? task.poll_after_seconds * 1000 : pollIntervalMs));
-      await sleep(waitMs);
+      const requestedWaitMs = Math.max(
+        1000,
+        Number(task.poll_after_seconds ? task.poll_after_seconds * 1000 : pollIntervalMs),
+      );
+      await sleep(Math.min(requestedWaitMs, remainingMs));
     }
   }
 

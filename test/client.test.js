@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { FablunClient, FablunApiError, detectTaskKind, formatMicrosUsd } from '../src/client.js';
+import { detectUploadMedia } from '../src/media.js';
 
 function jsonResponse(body, { status = 200, headers = {} } = {}) {
   return new Response(JSON.stringify(body), {
@@ -37,6 +38,20 @@ test('formatMicrosUsd formats USD micros cleanly', () => {
   assert.equal(formatMicrosUsd(125_000), '$0.125');
   assert.equal(formatMicrosUsd(25_000), '$0.025');
   assert.equal(formatMicrosUsd(1_000_000), '$1.00');
+});
+
+test('detectUploadMedia prints actionable ffmpeg hint for .mov video files', () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-mov-'));
+  const movPath = path.join(tmpDir, 'raw-clip.mov');
+  fs.writeFileSync(movPath, Buffer.from('NOT_AN_MP4_CONTAINER_HEADER_BYTES'));
+  try {
+    assert.throws(
+      () => detectUploadMedia(movPath, { expectedKind: 'video' }),
+      /ffmpeg -i .*raw-clip\.mov.*libx264/,
+    );
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
 });
 
 test('swapVideo sends preserve_scene payload with Idempotency-Key and User-Agent', async () => {
@@ -119,7 +134,6 @@ test('swapVideo auto-uploads local MP4 and PNG via /api/v3/uploads, caches by SH
   });
 
   try {
-    // 1st swap uploads both local files, omits empty text part and reference_target for character_swap
     const r1 = await client.swapVideo({
       mode: 'character',
       video: mp4Path,
@@ -135,7 +149,6 @@ test('swapVideo auto-uploads local MP4 and PNG via /api/v3/uploads, caches by SH
       { type: 'image_url', image_url: { url: 'https://s3.example.com/api-uploads/char.png' }, role: 'reference_image' },
     ]);
 
-    // 2nd swap with same files reuses SHA256 upload cache (0 additional uploads!)
     const uploadedEvents = [];
     await client.swapVideo({
       mode: 'object',
@@ -310,7 +323,7 @@ test('retries transient 503 with identical Idempotency-Key', async () => {
   assert.equal(keys[0], keys[1]);
 });
 
-test('surfaces structured FablunApiError with retryable=false, topupUrl, and H3 Pro hint on 402', async () => {
+test('surfaces structured FablunApiError with retryable=false, console#billing topupUrl, and $10 min on 402', async () => {
   const client = new FablunClient({
     apiKey: 'k',
     baseUrl: 'https://fablun.com',
@@ -329,10 +342,64 @@ test('surfaces structured FablunApiError with retryable=false, topupUrl, and H3 
       err.code === 'QuotaExceeded' &&
       err.requestId === 'req-999' &&
       err.retryable === false &&
-      err.topupUrl === 'https://fablun.com/topup' &&
-      err.freeCreditScope === 'h3-pro' &&
-      /h3-pro only/i.test(err.message),
+      err.topupUrl === 'https://fablun.com/console#billing' &&
+      err.minTopupUsd === 10 &&
+      /\$10/.test(err.message) &&
+      !/\$1\.00 free/i.test(err.message),
   );
+});
+
+test('surfaces structured FablunApiError with console#keys guidance on 401 and missing key', async () => {
+  const noKeyClient = new FablunClient({ apiKey: '', baseUrl: 'https://fablun.com' });
+  await assert.rejects(
+    () => noKeyClient.getBalance(),
+    (err) =>
+      err instanceof FablunApiError &&
+      err.status === 401 &&
+      err.code === 'missing_api_key' &&
+      err.consoleUrl === 'https://fablun.com/console#keys' &&
+      err.retryable === false,
+  );
+
+  const badKeyClient = new FablunClient({
+    apiKey: 'bad-key',
+    baseUrl: 'https://fablun.com',
+    fetchImpl: async () => jsonResponse({ error: { code: 'InvalidKey', message: 'Unauthorized' } }, { status: 401 }),
+  });
+  await assert.rejects(
+    () => badKeyClient.getBalance(),
+    (err) =>
+      err instanceof FablunApiError &&
+      err.status === 401 &&
+      err.consoleUrl === 'https://fablun.com/console#keys' &&
+      err.retryable === false,
+  );
+});
+
+test('waitForTask supports non-throwing bounded returnOnTimeout for anti-timeout polling', async () => {
+  const client = new FablunClient({
+    apiKey: 'k',
+    fetchImpl: async () => jsonResponse({ id: 'cgt-running', status: 'running' }),
+  });
+  const res = await client.waitForTask('cgt-running', {
+    pollIntervalMs: 10,
+    timeoutMs: 25,
+    returnOnTimeout: true,
+  });
+  assert.equal(res.done, false);
+  assert.equal(res.timedOut, true);
+  assert.equal(res.task.status, 'running');
+});
+
+test('quoteComparison returns H3 Pro 480p/720p and fal Recast savings benchmarks', () => {
+  const client = new FablunClient();
+  const cmp = client.quoteComparison({ duration: 5 });
+  assert.equal(cmp.duration, 5);
+  assert.equal(cmp.min_topup_usd, 10);
+  assert.equal(cmp.entries[0].per_clip_usd, 0.125);
+  assert.equal(cmp.entries[0].per_100_clips_usd, 12.5);
+  assert.equal(cmp.entries[1].per_clip_usd, 0.26);
+  assert.ok(cmp.entries.some((e) => /fal\.ai Recast/i.test(e.provider)));
 });
 
 test('getBalance reads /api/v3/balance directly', async () => {
@@ -344,15 +411,13 @@ test('getBalance reads /api/v3/balance directly', async () => {
       return jsonResponse({
         object: 'balance',
         currency: 'USD',
-        cash_available_micros: 0,
-        general_available_micros: 0,
-        h3_pro_trial_available_micros: 1_000_000,
-        is_free_tier: true,
-        topup_url: 'https://fablun.com/topup',
+        cash_available_micros: 15_000_000,
+        general_available_micros: 15_000_000,
+        topup_url: 'https://fablun.com/console#billing',
       });
     },
   });
   const bal = await client.getBalance();
-  assert.equal(bal.h3_pro_trial_available_micros, 1_000_000);
-  assert.equal(bal.topup_url, 'https://fablun.com/topup');
+  assert.equal(bal.general_available_micros, 15_000_000);
+  assert.equal(bal.topup_url, 'https://fablun.com/console#billing');
 });

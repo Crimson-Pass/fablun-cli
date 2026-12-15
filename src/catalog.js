@@ -1,5 +1,5 @@
 /**
- * Public reference snapshot of Fablun's 20 live public models.
+ * Public reference snapshot of Fablun's 19 live public models.
  * Used as an offline/unauthenticated preview when FABLUN_API_KEY is not set.
  * Authenticated runs query GET /api/v3/catalog/models, /api/v3/models, and /api/v3/images/models directly.
  */
@@ -10,12 +10,12 @@ export const PUBLIC_MODELS_SNAPSHOT = [
     brand: 'Fablun',
     kind: 'video',
     protocol: 'ark',
-    modes: ['text-to-video', 'image-to-video', 'reference-to-video', 'precise-swap'],
+    modes: ['text-to-video', 'image-to-video', 'object-swap', 'character-swap', 'reference-to-video'],
     resolutions: ['480p', '720p'],
     durations: [5, 10, 12],
     aspect_ratios: ['16:9', '9:16', '1:1', '3:4', '4:3'],
     rate_label: '$0.025/s (480p) · $0.052/s (720p)',
-    notes: 'Flagship video + Precise Subject Swap (preserve_scene). Eligible for $1.00 free signup credit (~8x 5s swaps).',
+    notes: 'Flagship Object/Character Video Swap & I2V ($0.125/5s @ 480p · 12-18x cheaper than fal Recast · 14k+ jobs/day proven).',
   },
   {
     id: 'h3-image',
@@ -40,7 +40,7 @@ export const PUBLIC_MODELS_SNAPSHOT = [
     resolutions: ['720P', '1080P'],
     durations: [4, 5, 6, 8, 10],
     aspect_ratios: ['16:9', '9:16', '1:1'],
-    rate_label: '$0.08/s (1080p native audio)',
+    rate_label: 'Live quote via API',
     notes: 'Sand AI 480B video model with native synced audio.',
   },
   {
@@ -53,7 +53,7 @@ export const PUBLIC_MODELS_SNAPSHOT = [
     resolutions: ['720P', '1080P'],
     durations: [4, 5, 6, 8, 10],
     aspect_ratios: ['16:9', '9:16', '1:1'],
-    rate_label: 'From $0.198/s',
+    rate_label: 'Live quote via API',
   },
   {
     id: 'seedance-2.5-flash',
@@ -65,7 +65,7 @@ export const PUBLIC_MODELS_SNAPSHOT = [
     resolutions: ['720P', '1080P'],
     durations: [4, 5, 6, 8, 10],
     aspect_ratios: ['16:9', '9:16', '1:1'],
-    rate_label: 'From $0.139/s',
+    rate_label: 'Live quote via API',
   },
   {
     id: 'seedance-2.0',
@@ -77,7 +77,7 @@ export const PUBLIC_MODELS_SNAPSHOT = [
     resolutions: ['480P', '720P', '1080P'],
     durations: [4, 5, 6, 8, 10],
     aspect_ratios: ['16:9', '9:16', '1:1'],
-    rate_label: 'From $0.119/s',
+    rate_label: 'Live quote via API',
   },
   {
     id: 'seedance-2.0-fast',
@@ -241,3 +241,87 @@ export const H3_PRO_RATES_USD_PER_SEC = {
   '480p': 0.025,
   '720p': 0.052,
 };
+
+export const MIN_TOPUP_USD = 10;
+
+export function estimateH3ProCost(resolution = '480p', duration = 5) {
+  const res = String(resolution || '480p').trim().toLowerCase();
+  const dur = Number(duration ?? 5);
+  const rate = H3_PRO_RATES_USD_PER_SEC[res];
+  if (!rate) {
+    throw new Error(`Unsupported resolution "${resolution}" for h3-pro. Use 480p or 720p.`);
+  }
+  if (![5, 10, 12].includes(dur)) {
+    throw new Error(`Unsupported duration "${dur}" for h3-pro. Use 5, 10, or 12.`);
+  }
+  const estimatedUsd = Number((rate * dur).toFixed(4));
+  return {
+    resolution: res,
+    duration: dur,
+    rate_per_second_usd: rate,
+    estimated_usd: estimatedUsd,
+    amount_micros: Math.round(estimatedUsd * 1_000_000),
+  };
+}
+
+/**
+ * Published market benchmarks for 5s video object/character swap & reference-to-video comparison.
+ */
+export function buildSwapComparison(duration = 5) {
+  const dur = [5, 10, 12].includes(Number(duration)) ? Number(duration) : 5;
+  const h3_480 = estimateH3ProCost('480p', dur);
+  const h3_720 = estimateH3ProCost('720p', dur);
+  const scale = dur / 5;
+  return {
+    duration: dur,
+    currency: 'USD',
+    min_topup_usd: MIN_TOPUP_USD,
+    entries: [
+      {
+        provider: 'Fablun H3 Pro (480p)',
+        capability: 'Object / Character Swap + I2V + Audio',
+        rate_per_sec: '$0.025/s',
+        per_clip_usd: h3_480.estimated_usd,
+        per_100_clips_usd: Number((h3_480.estimated_usd * 100).toFixed(2)),
+        savings_vs_fal: '12-18x cheaper',
+        notes: '25-60s render · 14k jobs/day proven · 100% auto-refund on failures',
+      },
+      {
+        provider: 'Fablun H3 Pro (720p)',
+        capability: 'Hero Object / Character Swap + I2V + Audio',
+        rate_per_sec: '$0.052/s',
+        per_clip_usd: h3_720.estimated_usd,
+        per_100_clips_usd: Number((h3_720.estimated_usd * 100).toFixed(2)),
+        savings_vs_fal: '5.8-8.6x cheaper',
+        notes: 'High-detail product labels & 16:9 masters · 100% auto-refund',
+      },
+      {
+        provider: 'Kling Ref-to-Video (typical)',
+        capability: 'Reference-to-Video',
+        rate_per_sec: '$0.056-$0.168/s',
+        per_clip_usd: `${(0.28 * scale).toFixed(2)}-${(0.84 * scale).toFixed(2)}`,
+        per_100_clips_usd: `${Math.round(28 * scale)}-${Math.round(84 * scale)}`,
+        savings_vs_fal: '2.2-6.7x pricier than H3 480p',
+        notes: 'Published reference market range',
+      },
+      {
+        provider: 'Runway Gen-4 / Act-One (typical)',
+        capability: 'Character / Video Transfer',
+        rate_per_sec: '$0.10-$0.24/s',
+        per_clip_usd: `${(0.5 * scale).toFixed(2)}-${(1.2 * scale).toFixed(2)}`,
+        per_100_clips_usd: `${Math.round(50 * scale)}-${Math.round(120 * scale)}`,
+        savings_vs_fal: '4-9.6x pricier than H3 480p',
+        notes: 'Published reference market range',
+      },
+      {
+        provider: 'fal.ai Recast (typical)',
+        capability: 'Video Object / Character Swap',
+        rate_per_sec: '$0.30-$0.45/s',
+        per_clip_usd: `${(1.5 * scale).toFixed(2)}-${(2.25 * scale).toFixed(2)}`,
+        per_100_clips_usd: `${Math.round(150 * scale)}-${Math.round(225 * scale)}`,
+        savings_vs_fal: 'Baseline (12-18x pricier than H3 480p)',
+        notes: 'Published reference market range',
+      },
+    ],
+  };
+}

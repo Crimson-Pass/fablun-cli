@@ -1,8 +1,8 @@
 {
   "name": "fablun",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "mcpName": "io.github.Crimson-Pass/fablun-cli",
-  "description": "Official CLI, Agent Skill, and lightweight MCP server for Fablun AI Video & Image API (H3 Pro Precise Swap, MAGI-2, Seedance 2.5, Kling 4.0, Veo 3.1, FLUX 3).",
+  "description": "Production Video Object/Character Swap ($0.025/s, 12-18x cheaper than fal Recast) & 19-Model AI Video/Image CLI, Anti-Timeout MCP Server, and Agent Skill.",
   "type": "module",
   "license": "MIT",
   "bin": {
@@ -10,7 +10,8 @@
   },
   "exports": {
     ".": "./src/client.js",
-    "./mcp": "./src/mcp.js"
+    "./mcp": "./src/mcp.js",
+    "./batch": "./src/batch.js"
   },
   "files": [
     "bin/",
@@ -24,22 +25,27 @@
   },
   "scripts": {
     "test": "node --test test/*.test.js",
+    "smoke": "node ./bin/fablun.js --version && node ./bin/fablun.js models --offline --json > /dev/null && node ./bin/fablun.js quote --compare --json > /dev/null",
     "mcp": "node ./bin/fablun.js mcp"
   },
   "keywords": [
-    "fablun",
-    "ai-video",
-    "video-swap",
+    "video-object-swap",
+    "ai-video-mcp",
+    "ecommerce-product-swap",
+    "claude-code-video",
+    "cursor-mcp",
+    "kling-veo-seedance-mcp",
+    "opencode-mcp",
+    "character-swap",
+    "ai-video-cli",
+    "mcp-server",
+    "agent-skills",
     "h3-pro",
     "magi-2",
     "seedance",
     "kling",
     "veo",
-    "mcp",
-    "agent-skills",
-    "claude-code",
-    "cursor",
-    "cli"
+    "fablun"
   ],
   "homepage": "https://fablun.com",
   "repository": {

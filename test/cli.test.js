@@ -27,37 +27,41 @@ const TINY_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=',
   'base64',
 );
+const TINY_PNG_2 = Buffer.concat([TINY_PNG, Buffer.from('SKU2')]);
 const TINY_MP4 = Buffer.concat([
   Buffer.from([0x00, 0x00, 0x00, 0x18]),
   Buffer.from('ftypmp42\x00\x00\x00\x00mp42isom', 'ascii'),
   Buffer.alloc(64),
 ]);
 
-test('parseArgs handles repeatable --ref/--video flags, --no-browser, --no-cache, and short flags', () => {
+test('parseArgs handles repeatable --ref/--video flags, --dry-run, --compare, --print-config, and short flags', () => {
   const { positionals, flags } = parseArgs([
-    'swap',
+    'batch-swap',
+    './skus.csv',
     '--mode', 'object',
     '--video', './v.mp4',
     '--ref', './1.png',
     '--ref', './2.png',
     '-p', 'Replace subject',
-    '-o', 'out.mp4',
+    '--out-dir', './swaps',
+    '--dry-run',
     '--no-audio',
     '--no-cache',
     '--json',
   ]);
-  assert.deepEqual(positionals, ['swap']);
+  assert.deepEqual(positionals, ['batch-swap', './skus.csv']);
   assert.equal(flags.mode, 'object');
   assert.deepEqual(flags.video, ['./v.mp4']);
   assert.deepEqual(flags.ref, ['./1.png', './2.png']);
   assert.equal(flags.prompt, 'Replace subject');
-  assert.equal(flags.output, 'out.mp4');
+  assert.equal(flags['out-dir'], './swaps');
+  assert.equal(flags['dry-run'], true);
   assert.equal(flags['no-audio'], true);
   assert.equal(flags['no-cache'], true);
   assert.equal(flags.json, true);
 });
 
-test('models --offline --json returns public 19+ model snapshot without API key', async () => {
+test('models --offline --json returns public 19-model snapshot without API key', async () => {
   const cap = createCapture();
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-cli-'));
   const cfgPath = path.join(tmpDir, 'config.json');
@@ -94,6 +98,7 @@ test('top-level login --key / auth status / logout round-trip persists masked ke
     const st = JSON.parse(c2.getOut());
     assert.equal(st.authenticated, true);
     assert.equal(st.key, 'sk-fab...abcd');
+    assert.equal(st.console_url, 'https://fablun.com/console#keys');
 
     const c3 = createCapture();
     assert.equal(await runCli(['logout', '--json'], { ...c3, configPath: cfgPath }), 0);
@@ -160,7 +165,6 @@ test('fablun login runs RFC 8628 browser device flow, opens URL, polls, and save
     assert.equal(pollCount, 2);
     assert.match(cap.getErr(), /ABCD-2345/);
 
-    // Verify saved config file actually holds the new key
     const saved = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
     assert.equal(saved.api_key, 'sk-fablun-minted_from_browser_9999');
   } finally {
@@ -241,14 +245,12 @@ test('fablun upload and fablun swap --mode object with local files work end-to-e
   };
 
   try {
-    // 1. Standalone upload
     const c1 = createCapture();
     assert.equal(await runCli(['upload', mp4Path, '--json'], { ...c1, configPath: cfgPath, fetchImpl }), 0, c1.getErr());
     const upOut = JSON.parse(c1.getOut());
     assert.equal(upOut.url, 'https://s3.example.com/in.mp4');
     assert.equal(upOut.cached, false);
 
-    // 2. Swap reuses cached mp4 and uploads only ref.png, with optional prompt omitted!
     const c2 = createCapture();
     assert.equal(
       await runCli(
@@ -267,34 +269,160 @@ test('fablun upload and fablun swap --mode object with local files work end-to-e
   }
 });
 
-test('quote h3-pro returns exact $0.025/s estimate without network call', async () => {
-  const cap = createCapture();
-  const code = await runCli(['quote', 'h3-pro', '--resolution', '480p', '--duration', '5', '--json'], cap);
-  assert.equal(code, 0);
-  const res = JSON.parse(cap.getOut());
+test('quote h3-pro and quote --compare work keyless with $0.025/s and $10 PAYG pricing', async () => {
+  const cap1 = createCapture();
+  assert.equal(await runCli(['quote', 'h3-pro', '--resolution', '480p', '--duration', '5', '--json'], cap1), 0);
+  const res = JSON.parse(cap1.getOut());
   assert.equal(res.estimated_usd, 0.125);
   assert.equal(res.amount_micros, 125_000);
+  assert.equal(res.min_topup_usd, 10);
+  assert.equal(res.billing_url, 'https://fablun.com/console#billing');
+
+  const cap2 = createCapture();
+  assert.equal(await runCli(['quote', '--compare', '--duration', '5'], cap2), 0);
+  assert.match(cap2.getOut(), /\$0\.125/);
+  assert.match(cap2.getOut(), /fal\.ai Recast/i);
+  assert.match(cap2.getOut(), /console#billing/);
 });
 
-test('whoami, balance, init, and 402 JSON/text topup guidance work cleanly', async () => {
-  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-v021-'));
+test('fablun batch-swap supports CSV --dry-run, SHA256 source-video dedup, downloads, and manifest output', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-batch-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+  const outDir = path.join(tmpDir, 'out');
+  const mp4Path = path.join(tmpDir, 'base.mp4');
+  const sku1Path = path.join(tmpDir, 'sku-red.png');
+  const sku2Path = path.join(tmpDir, 'sku-blue.png');
+  const csvPath = path.join(tmpDir, 'skus.csv');
+
+  fs.writeFileSync(cfgPath, JSON.stringify({ api_key: 'sk-fablun-batchtest' }));
+  fs.writeFileSync(mp4Path, TINY_MP4);
+  fs.writeFileSync(sku1Path, TINY_PNG);
+  fs.writeFileSync(sku2Path, TINY_PNG_2);
+  fs.writeFileSync(
+    csvPath,
+    [
+      'sku,ref,target,prompt,resolution,duration,ratio',
+      'red-mug,./sku-red.png,coffee mug,"Replace the coffee mug with <Picture 1>, keep grip",480p,5,9:16',
+      'blue-mug,./sku-blue.png,coffee mug,"Replace the coffee mug with <Picture 1>, keep grip",720p,5,9:16',
+    ].join('\n'),
+  );
+
+  const prevKey = process.env.FABLUN_API_KEY;
+  delete process.env.FABLUN_API_KEY;
+
+  let videoUploadCount = 0;
+  let imageUploadCount = 0;
+  let taskSeq = 0;
+
+  const fetchImpl = async (url, init) => {
+    if (url.endsWith('/api/v3/uploads')) {
+      const fd = init.body;
+      const file = fd.get('file');
+      const isVid = file.type === 'video/mp4';
+      if (isVid) videoUploadCount += 1;
+      else imageUploadCount += 1;
+      return jsonResponse(
+        {
+          id: `upl_${isVid ? 'v' : 'i'}${videoUploadCount + imageUploadCount}`,
+          url: `https://s3.example.com/${file.name}`,
+          kind: isVid ? 'video' : 'image',
+          content_type: file.type,
+          bytes: file.size,
+          expires_at: Math.floor(Date.now() / 1000) + 7200,
+        },
+        201,
+      );
+    }
+    if (url.endsWith('/api/v3/contents/generations/tasks') && init.method === 'POST') {
+      taskSeq += 1;
+      return jsonResponse({ id: `cgt-batch00000000000000000000000${taskSeq}`, status: 'queued' });
+    }
+    if (url.includes('/api/v3/contents/generations/tasks/cgt-batch')) {
+      const id = url.split('/').pop();
+      return jsonResponse({
+        id,
+        model: 'h3-pro',
+        status: 'succeeded',
+        content: { video_url: `https://cdn.example.com/${id}.mp4` },
+        billing: { amount_micros: id.endsWith('1') ? 125_000 : 260_000, state: 'settled' },
+      });
+    }
+    if (url.startsWith('https://cdn.example.com/cgt-batch')) {
+      return new Response(Buffer.from('SWAPPED_MP4_BYTES'), {
+        status: 200,
+        headers: { 'content-type': 'video/mp4' },
+      });
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    // 1. Dry-run validates files and calculates total USD ($0.125 + $0.26 = $0.385) with zero network calls
+    const dryCap = createCapture();
+    assert.equal(
+      await runCli(
+        ['batch-swap', csvPath, '--video', mp4Path, '--out-dir', outDir, '--dry-run', '--json'],
+        { ...dryCap, configPath: cfgPath, fetchImpl: async () => { throw new Error('Should not hit network on --dry-run'); } },
+      ),
+      0,
+      dryCap.getErr(),
+    );
+    const dry = JSON.parse(dryCap.getOut());
+    assert.equal(dry.dry_run, true);
+    assert.equal(dry.count, 2);
+    assert.equal(dry.unique_local_videos, 1);
+    assert.equal(dry.total_estimated_usd, 0.385);
+
+    // 2. Live run uploads base.mp4 ONCE, runs both SKUs, downloads both MP4s, writes manifest
+    const runCap = createCapture();
+    assert.equal(
+      await runCli(
+        ['batch-swap', csvPath, '--video', mp4Path, '--out-dir', outDir, '--concurrency', '2', '--poll-ms', '10', '--json'],
+        { ...runCap, configPath: cfgPath, fetchImpl },
+      ),
+      0,
+      runCap.getErr(),
+    );
+    const summary = JSON.parse(runCap.getOut());
+    assert.equal(summary.total, 2);
+    assert.equal(summary.succeeded, 2);
+    assert.equal(summary.failed, 0);
+    assert.equal(videoUploadCount, 1, 'Source MP4 must be uploaded ONCE across entire batch');
+    assert.equal(imageUploadCount, 2);
+    assert.ok(fs.existsSync(path.join(outDir, 'red-mug.mp4')));
+    assert.ok(fs.existsSync(path.join(outDir, 'blue-mug.mp4')));
+    assert.ok(fs.existsSync(path.join(outDir, 'batch-manifest.json')));
+  } finally {
+    if (prevKey !== undefined) process.env.FABLUN_API_KEY = prevKey;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('fablun doctor, mcp --print-config, whoami, balance, init, and 402 guidance work cleanly', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-v030-'));
   const cfgPath = path.join(tmpDir, 'config.json');
   const prevKey = process.env.FABLUN_API_KEY;
   delete process.env.FABLUN_API_KEY;
-  fs.writeFileSync(cfgPath, JSON.stringify({ api_key: 'sk-fablun-test021key' }));
+  fs.writeFileSync(cfgPath, JSON.stringify({ api_key: 'sk-fablun-test030key' }));
 
   const fetchImpl = async (url) => {
     if (url.endsWith('/api/v3/balance')) {
       return jsonResponse({
         object: 'balance',
         currency: 'USD',
-        cash_available_micros: 0,
-        general_available_micros: 0,
-        h3_pro_trial_available_micros: 1_000_000,
-        h3_pro_trial_expires_at: 1893456000,
+        cash_available_micros: 10_000_000,
+        general_available_micros: 10_000_000,
         reserved_micros: 0,
-        is_free_tier: true,
-        topup_url: 'https://fablun.com/topup',
+        topup_url: 'https://fablun.com/console#billing',
+      });
+    }
+    if (url.endsWith('/api/v3/limits')) {
+      return jsonResponse({
+        requests_per_minute: 60,
+        max_concurrent_tasks: 4,
+        max_queued_tasks: 20,
+        running_tasks: 0,
+        queued_tasks: 0,
       });
     }
     if (url.endsWith('/api/v3/generations')) {
@@ -304,20 +432,28 @@ test('whoami, balance, init, and 402 JSON/text topup guidance work cleanly', asy
   };
 
   try {
-    // 1. whoami --live --json
-    const c1 = createCapture();
-    assert.equal(await runCli(['whoami', '--live', '--json'], { ...c1, configPath: cfgPath, fetchImpl }), 0);
-    const w = JSON.parse(c1.getOut());
-    assert.equal(w.authenticated, true);
-    assert.equal(w.balance.h3_pro_trial_available_micros, 1_000_000);
+    // 1. doctor --json
+    const cDoc = createCapture();
+    assert.equal(await runCli(['doctor', '--json'], { ...cDoc, configPath: cfgPath, fetchImpl }), 0);
+    const doc = JSON.parse(cDoc.getOut());
+    assert.equal(doc.ok, true);
+    assert.equal(doc.authenticated, true);
+    assert.equal(doc.api_reachable, true);
+    assert.equal(doc.limits.max_concurrent_tasks, 4);
 
-    // 2. balance human output shows $1.00 H3 Pro credit & topup URL
+    // 2. mcp --print-config opencode
+    const cMcpCfg = createCapture();
+    assert.equal(await runCli(['mcp', '--print-config', 'opencode'], { ...cMcpCfg, configPath: cfgPath }), 0);
+    assert.match(cMcpCfg.getOut(), /opencode\.json/);
+    assert.match(cMcpCfg.getOut(), /"fablun"/);
+
+    // 3. balance human output shows $10.00 & /console#billing
     const c2 = createCapture();
     assert.equal(await runCli(['balance'], { ...c2, configPath: cfgPath, fetchImpl }), 0);
-    assert.match(c2.getOut(), /\$1\.00/);
-    assert.match(c2.getOut(), /https:\/\/fablun\.com\/topup/);
+    assert.match(c2.getOut(), /\$10\.00/);
+    assert.match(c2.getOut(), /https:\/\/fablun\.com\/console#billing/);
 
-    // 3. init skips login when already authenticated and installs skill via hook
+    // 4. init skips login when already authenticated and installs skill via hook
     let installed = false;
     const c3 = createCapture();
     assert.equal(
@@ -332,7 +468,7 @@ test('whoami, balance, init, and 402 JSON/text topup guidance work cleanly', asy
     assert.equal(installed, true);
     assert.equal(JSON.parse(c3.getOut()).skill_installed, true);
 
-    // 4. 402 error in --json returns retryable=false, topup_url, free_credit_scope
+    // 5. 402 error in --json returns retryable=false, topup_url=/console#billing, min_topup_usd=10
     const c4 = createCapture();
     assert.equal(
       await runCli(['generate', 'magi-2', '--prompt', 'test', '--json'], { ...c4, configPath: cfgPath, fetchImpl }),
@@ -341,8 +477,88 @@ test('whoami, balance, init, and 402 JSON/text topup guidance work cleanly', asy
     const errJson = JSON.parse(c4.getOut());
     assert.equal(errJson.error.status, 402);
     assert.equal(errJson.error.retryable, false);
-    assert.equal(errJson.error.topup_url, 'https://fablun.com/topup');
-    assert.equal(errJson.error.free_credit_scope, 'h3-pro');
+    assert.equal(errJson.error.topup_url, 'https://fablun.com/console#billing');
+    assert.equal(errJson.error.min_topup_usd, 10);
+  } finally {
+    if (prevKey !== undefined) process.env.FABLUN_API_KEY = prevKey;
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+});
+
+test('fablun batch-swap circuit-breaks immediately on terminal 402 and swap --batch JSON dry-run works', async () => {
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fablun-batch402-'));
+  const cfgPath = path.join(tmpDir, 'config.json');
+  const outDir = path.join(tmpDir, 'out');
+  const mp4Path = path.join(tmpDir, 'base.mp4');
+  const p1 = path.join(tmpDir, 'a.png');
+  const p2 = path.join(tmpDir, 'b.png');
+  const p3 = path.join(tmpDir, 'c.png');
+  const jsonManifest = path.join(tmpDir, 'jobs.json');
+
+  fs.writeFileSync(cfgPath, JSON.stringify({ api_key: 'sk-fablun-402test' }));
+  fs.writeFileSync(mp4Path, TINY_MP4);
+  fs.writeFileSync(p1, TINY_PNG);
+  fs.writeFileSync(p2, TINY_PNG_2);
+  fs.writeFileSync(p3, Buffer.concat([TINY_PNG, Buffer.from('SKU3')]));
+  fs.writeFileSync(
+    jsonManifest,
+    JSON.stringify({
+      video: './base.mp4',
+      jobs: [
+        { sku: 'sku-a', refs: ['./a.png'], target: 'mug' },
+        { sku: 'sku-b', refs: ['./b.png'], target: 'mug' },
+        { sku: 'sku-c', refs: ['./c.png'], target: 'mug' },
+      ],
+    }),
+  );
+
+  const prevKey = process.env.FABLUN_API_KEY;
+  delete process.env.FABLUN_API_KEY;
+
+  let submitCalls = 0;
+  const fetchImpl = async (url, init) => {
+    if (url.endsWith('/api/v3/uploads')) {
+      const file = init.body.get('file');
+      return jsonResponse(
+        {
+          id: 'upl_1',
+          url: `https://s3.example.com/${file.name}`,
+          kind: file.type === 'video/mp4' ? 'video' : 'image',
+          content_type: file.type,
+          bytes: file.size,
+          expires_at: Math.floor(Date.now() / 1000) + 7200,
+        },
+        201,
+      );
+    }
+    if (url.endsWith('/api/v3/contents/generations/tasks')) {
+      submitCalls += 1;
+      return jsonResponse({ error: { code: 'QuotaExceeded', message: 'Insufficient balance.' } }, 402);
+    }
+    throw new Error(`Unexpected URL: ${url}`);
+  };
+
+  try {
+    // 1. swap --batch JSON --dry-run
+    const cDry = createCapture();
+    assert.equal(await runCli(['swap', '--batch', jsonManifest, '--dry-run', '--json'], { ...cDry, configPath: cfgPath }), 0);
+    assert.equal(JSON.parse(cDry.getOut()).count, 3);
+
+    // 2. concurrency=1 hits 402 on job 1 and skips jobs 2 & 3 without burning extra calls
+    const c402 = createCapture();
+    assert.equal(
+      await runCli(
+        ['batch-swap', jsonManifest, '--out-dir', outDir, '--concurrency', '1', '--json'],
+        { ...c402, configPath: cfgPath, fetchImpl },
+      ),
+      1,
+    );
+    const out = JSON.parse(c402.getOut());
+    assert.equal(out.aborted, true);
+    assert.equal(out.fatal_error.status, 402);
+    assert.equal(submitCalls, 1, 'Circuit breaker must stop submitting after first 402');
+    assert.equal(out.results[1].status, 'skipped');
+    assert.equal(out.results[2].status, 'skipped');
   } finally {
     if (prevKey !== undefined) process.env.FABLUN_API_KEY = prevKey;
     fs.rmSync(tmpDir, { recursive: true, force: true });

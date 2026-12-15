@@ -6,7 +6,7 @@ startCommand:
       fablunApiKey:
         type: string
         title: Fablun API Key
-        description: Optional Fablun API key from https://fablun.com/dashboard (listing models and quoting work without a key; new Google/GitHub sign-ins include $1.00 free H3 Pro credit).
+        description: Optional Fablun API key from https://fablun.com/console#keys (listing models and quoting work keyless; pay-as-you-go from $10, $0.025/s H3 Pro Video Object/Character Swap).
       fablunBaseUrl:
         type: string
         default: https://fablun.com

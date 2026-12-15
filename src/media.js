@@ -11,6 +11,8 @@ const IMAGE_MIME_BY_EXT = {
   '.webp': 'image/webp',
 };
 
+const CONVERTIBLE_VIDEO_EXTS = new Set(['.mov', '.webm', '.mkv', '.avi', '.m4v', '.flv', '.wmv', '.gif']);
+
 export const MAX_IMAGE_BYTES = 12 * 1024 * 1024;
 export const MAX_H3_IMAGE_REF_BYTES = 8 * 1024 * 1024;
 export const MAX_UPLOAD_VIDEO_BYTES = 50 * 1024 * 1024;
@@ -50,6 +52,27 @@ export function isMp4Buffer(buffer) {
   return buffer.length > 16 && buffer.subarray(0, 64).includes(Buffer.from('ftyp', 'ascii'));
 }
 
+function buildUnsupportedFormatMessage(clean, expectedKind) {
+  const ext = path.extname(clean).toLowerCase();
+  const baseOut = clean.replace(/\.[^.]+$/, '') + '.mp4';
+  if (expectedKind === 'video' || CONVERTIBLE_VIDEO_EXTS.has(ext)) {
+    const extNote = ext ? ` (${ext})` : '';
+    return (
+      `Unsupported video format${extNote} for ${clean}. Fablun requires an MP4 (H.264) file <= 50 MiB. ` +
+      `Convert with: ffmpeg -i "${clean}" -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart "${baseOut}"`
+    );
+  }
+  if (expectedKind === 'image') {
+    return (
+      `Unsupported image format${ext ? ` (${ext})` : ''} for ${clean}. ` +
+      `Supported reference image formats: PNG, JPEG, or WebP (<= 12 MiB).`
+    );
+  }
+  return (
+    `Unsupported media format for ${clean}. Supported formats for upload: MP4 video (<= 50 MiB) and PNG, JPEG, or WebP image (<= 12 MiB).`
+  );
+}
+
 /**
  * Read and validate a local MP4 video (<= 50 MiB) or PNG/JPEG/WebP image (<= 12 MiB)
  * before uploading to POST /api/v3/uploads.
@@ -69,7 +92,12 @@ export function detectUploadMedia(filePath, { expectedKind = null } = {}) {
     throw new Error(`Media file is empty: ${clean}`);
   }
   if (stat.size > MAX_UPLOAD_VIDEO_BYTES) {
-    throw new Error(`File ${clean} (${(stat.size / (1024 * 1024)).toFixed(1)} MiB) exceeds the 50 MiB upload limit.`);
+    const mb = (stat.size / (1024 * 1024)).toFixed(1);
+    const baseOut = clean.replace(/\.[^.]+$/, '') + '-compressed.mp4';
+    throw new Error(
+      `File ${clean} (${mb} MiB) exceeds the 50 MiB upload limit. ` +
+        `Trim/compress with: ffmpeg -i "${clean}" -t 12 -vf "scale=-2:720" -c:v libx264 -crf 23 -c:a aac "${baseOut}"`,
+    );
   }
 
   const buffer = fs.readFileSync(abs);
@@ -79,7 +107,9 @@ export function detectUploadMedia(filePath, { expectedKind = null } = {}) {
   const imgMime = detectImageMime(buffer, '');
   if (imgMime) {
     if (buffer.length > MAX_UPLOAD_IMAGE_BYTES) {
-      throw new Error(`Image ${clean} (${(buffer.length / (1024 * 1024)).toFixed(1)} MiB) exceeds the 12 MiB upload limit.`);
+      throw new Error(
+        `Image ${clean} (${(buffer.length / (1024 * 1024)).toFixed(1)} MiB) exceeds the 12 MiB upload limit. Resize or compress to PNG/JPEG/WebP <= 12 MiB.`,
+      );
     }
     kind = 'image';
     mime = imgMime;
@@ -87,9 +117,7 @@ export function detectUploadMedia(filePath, { expectedKind = null } = {}) {
     kind = 'video';
     mime = 'video/mp4';
   } else {
-    throw new Error(
-      `Unsupported media format for ${clean}. Supported formats for upload: MP4 video (<= 50 MiB) and PNG, JPEG, or WebP image (<= 12 MiB).`,
-    );
+    throw new Error(buildUnsupportedFormatMessage(clean, expectedKind));
   }
 
   if (expectedKind && kind !== expectedKind) {
@@ -105,6 +133,31 @@ export function detectUploadMedia(filePath, { expectedKind = null } = {}) {
     kind,
     bytes: buffer.length,
     sha256,
+  };
+}
+
+/**
+ * Validate either a public https:// URL or a local MP4/image file without making network calls.
+ * Useful for dry-run cost estimation and batch pre-flight checks.
+ */
+export function validateMediaInput(input, { label = 'Media', expectedKind = null } = {}) {
+  const clean = String(input || '').trim();
+  if (!clean) throw new Error(`${label} cannot be empty.`);
+  if (isHttpsUrl(clean)) {
+    return { source: 'url', url: clean, kind: expectedKind || 'remote', bytes: null };
+  }
+  if (isHttpUrl(clean)) {
+    throw new Error(`${label} must use https:// or a local file path (got http://).`);
+  }
+  const media = detectUploadMedia(clean, { expectedKind });
+  return {
+    source: 'local',
+    absPath: media.absPath,
+    filename: media.filename,
+    kind: media.kind,
+    mime: media.mime,
+    bytes: media.bytes,
+    sha256: media.sha256,
   };
 }
 

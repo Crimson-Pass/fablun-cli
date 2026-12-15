@@ -1,146 +1,183 @@
 ---
 name: fablun
 description: >-
-  Generate AI videos and images or perform scene-preserving video object and
-  character swaps via the Fablun CLI (`fablun`). Use when the user asks to swap
-  an object, product, outfit, or character in a local or remote video (H3 Pro
-  Object/Character Swap, $0.025/s), run reference-to-video, check balance, or
-  generate videos and images with H3 Pro, MAGI-2, Seedance 2.5, Kling 4.0,
-  Veo 3.1, FLUX 3, GPT Image 2, or Nano Banana.
+  Production AI video object swap, e-commerce multi-SKU product swap, character
+  swap, reference-to-video, and multi-model video/image generation via Fablun
+  CLI (`fablun`) or MCP (`fablun mcp`). Activate when the user asks to swap a
+  product, prop, outfit, or person inside a video ($0.025/s H3 Pro · 12-18x
+  cheaper than fal Recast), batch-swap SKUs from CSV/images, estimate video API
+  costs, or generate videos and images with H3 Pro, MAGI-2, Seedance 2.5,
+  Kling 4.0, Veo 3.1, FLUX 3, GPT Image 2, or Nano Banana.
 license: MIT
 allowed-tools:
   - Bash(fablun *)
   - Bash(npx fablun *)
   - Bash(npx -y fablun *)
 compatibility: >-
-  Requires Node.js 18+. Uses `fablun` if installed globally, otherwise
-  `npx -y fablun`. New Google/GitHub sign-ins include $1.00 free H3 Pro credit.
+  Requires Node.js >= 18.17. Uses `fablun` if installed globally, otherwise
+  `npx -y fablun`. Transparent pay-as-you-go billing from $10 at
+  https://fablun.com/console#billing with 100% auto-refund on failed jobs.
 metadata:
   author: Fablun (Crimson Pass Technologies, Inc.)
+  version: "0.3.0"
   homepage: https://fablun.com
+  console: https://fablun.com/console
   docs: https://fablun.com/docs
 ---
 
-# Fablun AI Video & Image Skill
+# Fablun Production Video Swap & Multi-Model Skill
 
-Prefer `fablun` if installed on `PATH`; otherwise run `npx -y fablun`. Always pass `--json` for structured output.
+Use this skill to execute production video object/character swaps, bulk e-commerce SKU swaps, and multi-model video/image generation reliably on the first try.
 
-## 1. Check CLI & Authentication First
+Prefer `fablun` if installed on `PATH`; otherwise run `npx -y fablun`. Always pass `--json` in CLI mode for clean machine-readable output. If Fablun MCP tools (`fablun_*`) are mounted in your environment, prefer the MCP tools and follow **Rule 4 (Async Anti-Timeout Protocol)** below.
+
+---
+
+## 1. Preflight & Authentication (Run First)
+
+Verify auth, live balance, and concurrency limits in one call:
 
 ```bash
-fablun whoami --json || npx -y fablun whoami --json
+fablun doctor --json || npx -y fablun doctor --json
 ```
 
-- Credentials resolve automatically in order: `--api-key` > `FABLUN_API_KEY` env > `~/.config/fablun/config.json`.
-- **Never** write literal API keys into files or print them back into chat.
+- Credentials resolve automatically in order: `--api-key` > `FABLUN_API_KEY` > `ARK_API_KEY` > `~/.config/fablun/config.json`.
+- **Security rule**: Never write raw API keys into source files, logs, or chat replies.
 
-### If `authenticated` is `false` (Browser Auth — No Terminal Input Required)
+### If `authenticated` is `false`
 
-Do **not** ask the user to manually find an API key unless they are in a headless CI environment. Trigger the standard browser login flow directly:
+1. **Interactive desktop / local terminal**: Start `npx -y fablun login` in the background (RFC 8628 browser OAuth — no stdin needed). Read the `Authorize URL` and `Verification code` from `stderr`, share them with the user to approve in their browser, and wait for exit code `0`. Credentials save to `~/.config/fablun/config.json` (`0600`) and work for both CLI and MCP.
+2. **Headless / SSH / CI**: Pass `--no-browser` (`fablun login --no-browser`) or instruct the user to mint an API key at `https://fablun.com/console#keys` and set `FABLUN_API_KEY`.
 
-1. Start `npx -y fablun login` (or `fablun login`) **in the background** (it requires no stdin input, automatically opens the browser on desktop, and waits up to 10 minutes for approval).
-2. Read the **Authorize URL** (`https://fablun.com/cli/auth?code=XXXX-XXXX`) and **8-character code** printed to `stderr`, and share them with the user so they can sign in with Google or GitHub and click **Approve CLI Login** (new Google/GitHub accounts automatically receive **$1.00 free H3 Pro credit**, no card required).
-3. Once `fablun login` exits `0`, credentials are saved to `~/.config/fablun/config.json` (`0600`) — proceed directly with the user's original request.
-4. On remote/SSH machines without a local browser, pass `--no-browser` so the CLI prints the URL/code for the user to approve from any device.
+---
 
-## 2. Free `$1.00` Credit & `402` Insufficient Balance Rules (Terminal)
+## 2. Terminal `401` / `402` & Billing Guardrails (Never Loop!)
 
-Check real-time balance anytime with:
+- **`401` (Auth error) and `402` (Insufficient balance) are strictly terminal — NEVER retry or loop.**
+- **Billing model**: Transparent pay-as-you-go starting from **`$10`** at `https://fablun.com/console#billing` — no monthly subscription, credits never expire, and **100% automatic credit refund** on failed, cancelled, or expired jobs.
+- **When `402` occurs**:
+  1. Stop immediately (do not resubmit or loop).
+  2. Tell the user the estimated job cost and provide the direct billing link: `https://fablun.com/console#billing`.
+  3. Pause until the user confirms they topped up, then re-run once.
 
-```bash
-fablun balance --json
-```
+---
 
-- **`$1.00` free signup credit scope**: Automatically granted on Google/GitHub sign-in (14-day validity, ~8x 5s 480p swaps), **strictly scoped to `h3-pro` only** (`swap`, `ref`, `generate h3-pro`). It cannot be spent on external Router models (`magi-2`, `seedance-2.5`, `kling-4.0`, `veo-3.1`, `flux-3`, `gpt-image-2`) or `h3-image`.
-- **Paid cash balance (`$5`+ at `https://fablun.com/topup`)**: Unlocks all 19 video & image models with pay-as-you-go pricing (no monthly subscription) and upgrades queue priority from free tier (T3) to standard (T2).
-- **`401` and `402` errors are strictly terminal — NEVER retry or loop.**
-- When a command fails with **`402` (`QuotaExceeded` / `balance_insufficient`)**:
-  1. Stop retrying immediately.
-  2. Run `fablun balance --json` if needed to see whether `h3_pro_trial_available_micros > 0` while `general_available_micros == 0`.
-  3. If the user tried a non-`h3-pro` model with `$0` cash balance and still has free H3 Pro credit, explain clearly: they can either **try `h3-pro` right now for free** OR **top up from `$5` at `https://fablun.com/topup`** to unlock all 19 models.
-  4. Otherwise, give the user the direct top-up link `https://fablun.com/topup` and **pause until the user confirms they completed payment** before re-running the task.
+## 3. Resolution, Model & Cost Selection Rules
 
-## 3. Choose the Right Command
-
-| User goal | Command | Model / Mode | Input support |
-| :--- | :--- | :--- | :--- |
-| Swap an object, product, or prop inside a video while locking camera & lighting | `fablun swap --mode object` | `h3-pro` (`object_swap`, `$0.025/s` @ 480p, free credit eligible) | **Local MP4/image files** (auto-uploaded) or `https://` URLs; prompt optional |
-| Swap the main person/character inside a video while keeping motion & scene | `fablun swap --mode character` | `h3-pro` (`character_swap`, `$0.025/s` @ 480p, free credit eligible) | **Local MP4/image files** (auto-uploaded) or `https://` URLs; prompt optional |
-| Synthesize a new video guided by reference images/videos | `fablun ref` | `h3-pro` (`standard`, free credit eligible) | 0–2 local/HTTPS MP4 + 0–4 local/HTTPS images (min 1) |
-| Upload a local MP4 (≤ 50 MiB) or image (≤ 12 MiB) for a 2h signed HTTPS URL | `fablun upload <file>` | `POST /api/v3/uploads` | Local MP4 / PNG / JPEG / WebP (SHA256-cached locally) |
-| Fast, low-cost text-to-video or image-to-video | `fablun generate h3-pro` | `h3-pro` (`$0.025/s` @ 480p, `$0.052/s` @ 720p, free credit eligible) | Local image path or `https://` URL |
-| Frontier 1080p video with native audio / specific model | `fablun generate <slug>` | `magi-2`, `seedance-2.5`, `kling-4.0`, `veo-3.1`, `gemini-omni-1.2-flash` | Local image path or `https://` URL (`--image`, `--last-image`); requires cash balance |
-| Image generation or reference editing | `fablun generate <slug>` | `flux-3`, `gpt-image-2`, `nano-banana-2.1`, `nano-banana-pro`, `seedream-5.5`, `h3-image` | Local image path or `https://` URL; requires cash balance |
-
-## 4. Core Workflow
-
-### Step A — Discover Live Models & Estimate Cost Before Spending
-
-Quote non-trivial, high-resolution, or multi-clip jobs before submitting so the user knows the exact USD cost:
+Always quote before running `720p`, `1080P`, or multi-clip batches so the user knows exact spend upfront:
 
 ```bash
-fablun models --json
-fablun quote magi-2 --mode text-to-video --resolution 1080P --duration 5 --ratio 16:9 --json
 fablun quote h3-pro --resolution 480p --duration 5 --json
+fablun quote --compare --duration 5 --json
+fablun quote magi-2 --resolution 1080P --duration 5 --ratio 16:9 --json
 ```
 
-### Step B — Run H3 Pro Object Swap or Character Swap (Local Files Supported Directly)
+| Scenario | Recommended Spec | Cost | Why |
+| :--- | :--- | :--- | :--- |
+| Rapid prompt iteration, TikTok/Reels UGC, bulk e-commerce SKU testing | `h3-pro` · `480p` · `5s` | **`$0.125` / clip** (`$0.025/s`) | 12–18× cheaper than fal Recast; fastest render (~25–60s) |
+| Hero product ads, crisp packaging text/labels, 16:9 desktop masters | `h3-pro` · `720p` · `5s` | **`$0.260` / clip** (`$0.052/s`) | Higher fine-texture fidelity after validating prompt at 480p |
+| Multi-SKU catalog swaps (1 base video × N products) | `fablun batch-swap` (`480p` first, then `720p` winners) | `$0.125 × N` | Base MP4 uploaded once (SHA256 cache), `--dry-run` validates all files & total USD first |
+| 1080p cinematic video with native audio / specific frontier model | `magi-2`, `seedance-2.5`, `kling-4.0`, `veo-3.1` | Live quote (`fablun quote <slug>`) | Unified pay-as-you-go balance across 19 live models |
+| High-res keyframes / product cutouts / studio stills | `flux-3`, `gpt-image-2`, `nano-banana-pro`, `h3-image` | Live quote (`fablun quote <slug>`) | Generate clean reference frames before I2V or swap |
 
-Local MP4 videos (≤ 50 MiB) and PNG/JPEG/WebP images (≤ 12 MiB) are automatically uploaded via `POST /api/v3/uploads` and cached by SHA256 for 2 hours:
+**Golden cost-saving rule**: For any new source video, run **1 test swap at `480p` (`$0.125`)** to verify prompt + target lock before scaling to `720p` or a 20-SKU batch.
+
+---
+
+## 4. Async Anti-Timeout Protocol (Critical for Coding Agents!)
+
+Video swaps and generations take **25–90 seconds** (sometimes up to 120s for 1080p router models). Most MCP clients enforce a **60-second tool-call timeout**.
+
+### When using MCP tools (`fablun_*`)
+1. **Submit async-first**: Call `fablun_swap_video` or `fablun_generate` with `wait: false` (default). Record the returned `task_id`.
+2. **Poll in safe 25-second chunks**: Call `fablun_get_task(task_id="...", wait_seconds=25, output_path="./out.mp4")`.
+3. **Never resubmit on chunk return**: If `fablun_get_task` returns `done: false` and `timed_out_chunk: true`, the render is still healthy and running — **do NOT call `fablun_swap_video` / `fablun_generate` again**! Simply call `fablun_get_task` with the same `task_id` and `wait_seconds=25` until `done: true`.
+4. **Never hang > 45s**: `wait_seconds` is capped at `45` server-side so MCP clients never disconnect.
+
+### When using CLI (`fablun`)
+- Single job (shell timeout >= 180s): `fablun swap ... -o swapped.mp4 --json` (auto-waits and downloads).
+- Short shell timeouts or parallel jobs: Pass `--no-wait --json` to get `id` immediately, then poll with `fablun status <id> --wait --timeout-s 45 -o out.mp4 --json` or use `fablun batch-swap`.
+
+---
+
+## 5. Command Recipes (Copy-Paste Patterns)
+
+### A. Single Object / Product Swap (Local MP4 + PNG auto-uploaded & SHA256-cached)
 
 ```bash
-# Object / product swap (locks camera motion, lighting & background)
 fablun swap --mode object \
   --video ./source-5s.mp4 \
-  --ref ./replacement.png \
+  --ref ./new-sku.png \
   --target "earbuds case" \
-  --prompt "Replace the earbuds case with <Picture 1>, keeping exact camera motion and lighting" \
+  --prompt "Replace the earbuds case with <Picture 1>, keeping exact hand grip, camera motion, lighting, and shadows" \
   --resolution 480p --duration 5 --ratio 16:9 \
   -o swapped.mp4 --json
+```
 
-# Character swap (prompt optional — server applies scene-preserving character swap template)
+### B. Character / Creator Swap (Omit `--prompt` to let H3 Pro lock motion & camera)
+
+```bash
 fablun swap --mode character \
-  --video ./source-5s.mp4 \
-  --ref ./new-actor.png \
-  --resolution 480p --duration 5 --ratio 16:9 \
+  --video ./dance-clip.mp4 \
+  --ref ./creator-portrait.png \
+  --resolution 480p --duration 5 --ratio 9:16 \
   -o character-swapped.mp4 --json
 ```
 
-### Step C — Generate Video or Image Across 19 Live Models
+### C. Bulk E-Commerce Multi-SKU Swap (Always Dry-Run First!)
 
 ```bash
-# MAGI-2 1080p with native audio
+# 1. Validate every local file & print exact total USD before spending
+fablun batch-swap ./skus.csv --video ./base-hook.mp4 --out-dir ./swaps --dry-run --json
+
+# 2. Execute with bounded concurrency (uploads base-hook.mp4 once via SHA256 cache)
+fablun batch-swap ./skus.csv --video ./base-hook.mp4 --out-dir ./swaps --concurrency 2 --json
+```
+
+Or pass inline refs without a CSV:
+
+```bash
+fablun batch-swap --video ./base-hook.mp4 \
+  --ref ./sku-red.png --ref ./sku-blue.png --ref ./sku-gold.png \
+  --target "water bottle" --out-dir ./swaps --dry-run
+```
+
+### D. Multi-Model Video & Image Generation (19 Live Models)
+
+```bash
+# 1080p video with native audio
 fablun generate magi-2 \
   --prompt "Rain-slicked Tokyo alley at dusk, slow dolly forward, neon reflections" \
   --resolution 1080P --duration 5 --ratio 16:9 \
   -o tokyo.mp4 --json
 
-# Image-to-video from a local PNG
+# Image-to-video from a local keyframe
 fablun generate h3-pro \
   --image ./keyframe.png \
-  --prompt "Gentle handheld orbit around the product, soft studio rim light" \
-  --resolution 480p --duration 5 -o product.mp4 --json
+  --prompt "Smooth macro orbit around the ceramic cup, morning sunlight" \
+  --resolution 480p --duration 5 -o orbit.mp4 --json
 
-# Image generation
+# Generate a clean product reference image
 fablun generate flux-3 \
-  --prompt "Minimalist matte black headphones on concrete plinth, editorial lighting" \
-  --ratio 1:1 -o headphones.png --json
+  --prompt "Matte titanium travel mug centered on pure white seamless backdrop, crisp studio lighting" \
+  --ratio 1:1 -o mug-ref.png --json
 ```
 
-### Step D — Async Batch Jobs, Polling, Download & Cancel
-
-For parallel jobs, pass `--no-wait` to submit immediately, then poll or download by task ID (`cgt-*` for H3, `gen_*` for router, `img_*` for H3 Image):
+### E. Cancel for 100% Auto-Refund
 
 ```bash
-fablun generate seedance-2.5 --prompt "..." --no-wait --json
-fablun status gen_0123456789abcdef --wait -o out.mp4 --json
-fablun cancel gen_0123456789abcdef --json
+fablun cancel <task_id> --json
 ```
 
-## 5. Operational Guardrails
+---
 
-- **Auto-refund guarantee**: Failed, cancelled, or expired tasks refund 100% of reserved credits automatically.
-- **Idempotency**: The CLI attaches a fresh `Idempotency-Key` per submission and retries transient `429`/`502`/`503` safely without double-billing.
-- **Temporary upload privacy**: Uploaded local media expires automatically in 2 hours (or delete early with `fablun upload delete <upload_id>`).
-- **Download expiry**: Signed output URLs expire ~1 hour after completion — pass `-o <file>` or download promptly with `fablun download <task_id> -o <file>`.
-- **Full model specs & REST schema**: Read `references/models-and-api.md` when you need exact resolution/duration options or raw HTTP payloads.
+## 6. Operational Guardrails & Progressive References
+
+- **Local file limits**: MP4 (H.264) `<= 50 MiB`; PNG/JPEG/WebP `<= 12 MiB`. If the user provides a `.mov`, `.webm`, or oversized clip, convert with `ffmpeg -i in.mov -c:v libx264 -pix_fmt yuv420p -c:a aac -movflags +faststart out.mp4` before calling `fablun`.
+- **Download promptly**: Signed output URLs expire ~1 hour after completion — always pass `-o <file>` (CLI) or `output_path` (MCP) so deliverables are saved locally.
+- **Upload privacy**: Temporary local uploads expire automatically in 2 hours (or delete immediately via `fablun upload delete <upload_id>`).
+- **Idempotency**: Every submission attaches a fresh `Idempotency-Key` and safely retries transient `429`/`502`/`503` without double-billing.
+
+### On-Demand References (Read When Needed)
+- Read `references/swap-prompting-guide.md` for **e-commerce product swap prompting formulas, hand/occlusion locking, multi-angle `--ref` tips, character swap tuning, and multi-shot last-frame relay workflows**.
+- Read `references/models-and-api.md` for **the complete 19-model catalog, exact REST v3 endpoints, CSV manifest schema, and HTTP error codes**.
