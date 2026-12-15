@@ -83,10 +83,16 @@ test('repository has zero legacy /dashboard links, zero $1.00 free credit hawkin
 
   const forbidden = [
     /fablun\.com\/dashboard/i,
+    /fablun\.com\/console#[A-Za-z0-9/_-]+\?/i,
     /\$1\.00\s+free/i,
     /no card required/i,
     /from\s+`?\$5`?/i,
     /\(\$5\+/i,
+    /Demo Media Slot/i,
+    /before tagging release/i,
+    /output\/twitter-launch-ready/i,
+    /fablun-app\/marketing/i,
+    /\/Users\//,
   ];
 
   for (const rel of filesToScan) {

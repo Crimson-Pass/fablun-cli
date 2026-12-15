@@ -17,17 +17,20 @@ Confirm:
 - `package.json` (`0.3.0`), `src/version.js` (`0.3.0`), `server.json` (`0.3.0`), and `skills/fablun/SKILL.md` (`0.3.0`) match.
 - Zero `/dashboard` or `$1.00 free` strings remain (enforced automatically by `test/manifests.test.js`).
 
-### Optional: Generate `<2 MiB` Swap Demo WebP/GIF for GitHub README
-Using the existing copyright-cleared local masters (outside this repo):
+### Optional: Attach Inline Swap Demo Video / WebP to GitHub README
+Ready-to-use copyright-cleared local masters (outside this repo — never commit raw MP4s into the npm tarball):
+- **3-Clip Object & Character Swap Reel**: `../output/twitter-launch-ready/01-fablun-official/first-tweet-h3-swap-3clips.mp4` (3.7 MiB)
+- **Handheld Object Swap (4:5)**: `../fablun-app/marketing/meta-ads/outputs/fablun_meta_v1_object_swap_4x5.mp4`
+- **1 Video → Multi-SKU Batch Swap (9:16)**: `../fablun-app/marketing/meta-ads/outputs/fablun_meta_v2_one_video_multi_sku_9x16.mp4`
 
 ```bash
-# 3-clip object/character swap reel -> ~1.5 MiB animated WebP
+# Option A: Generate a ~1.5 MiB animated WebP preview to host under https://fablun.com/assets/
 ffmpeg -i ../output/twitter-launch-ready/01-fablun-official/first-tweet-h3-swap-3clips.mp4 \
   -t 8 -vf "fps=12,scale=720:-1:flags=lanczos" -loop 0 -q:v 70 /tmp/fablun-swap-demo.webp
 
-# Or drag-and-drop first-tweet-h3-swap-3clips.mp4 directly into a GitHub Issue / README editor
+# Option B: Drag-and-drop first-tweet-h3-swap-3clips.mp4 directly into a GitHub Issue or README editor
 # to get a permanent https://github.com/user-attachments/assets/... inline MP4 embed URL,
-# then replace the demo placeholder block in README.md.
+# then embed it under the "Live Showcase" section in README.md.
 ```
 
 ---

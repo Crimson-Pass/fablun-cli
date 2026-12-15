@@ -25,18 +25,13 @@ claude mcp add fablun -- npx -y fablun mcp
 
 ---
 
-## Visual Proof: Real-Video Object & Multi-SKU Swap
+## Live Showcase: Production Object, Multi-SKU & Character Swap
 
-> **Demo Media Slot (Attach on GitHub / CDN before tagging release):**
-> Drop the copyright-cleared Before/After swap MP4 or `<2 MiB` WebP/GIF loops directly here (GitHub README renders dragged MP4 URLs natively inline, or host under `https://fablun.com/assets/`):
-> - **3-Clip Object & Character Swap Reel**: `output/twitter-launch-ready/01-fablun-official/first-tweet-h3-swap-3clips.mp4` (3.7 MiB)
-> - **Handheld Object Swap (Hand Grip & Lighting Lock, 4:5)**: `fablun-app/marketing/meta-ads/outputs/fablun_meta_v1_object_swap_4x5.mp4`
-> - **1 Source Video → Multi-SKU Batch Swap (9:16)**: `fablun-app/marketing/meta-ads/outputs/fablun_meta_v2_one_video_multi_sku_9x16.mp4`
->
-> Generate a lightweight `<2 MiB` README preview GIF/WebP in 1 command:
-> ```bash
-> ffmpeg -i first-tweet-h3-swap-3clips.mp4 -t 8 -vf "fps=12,scale=720:-1:flags=lanczos" -loop 0 -q:v 70 demo-swap-preview.webp
-> ```
+Explore real Before/After H3 Pro video swaps (handheld grip preservation, studio lighting/reflection lock, and 1-video-to-N-SKU e-commerce catalogs) live at [fablun.com/models/h3-pro](https://fablun.com/models/h3-pro?utm_source=github&utm_medium=mcp&utm_campaign=fablun_cli) and [fablun.com/use-cases/ai-video-object-swap](https://fablun.com/use-cases/ai-video-object-swap?utm_source=github&utm_medium=mcp&utm_campaign=fablun_cli):
+
+- **Handheld Product Swap (`--mode object`)** — Swap mugs, bottles, earbuds, cosmetics, or sneakers while locking finger grip, occlusion, shadows, and camera movement (`$0.125 / 5s @ 480p`).
+- **1 Video → Multi-SKU Batch (`fablun batch-swap`)** — Feed 1 proven hook video + a CSV of 20 product cutouts; the source clip uploads once (SHA256 cache) and renders all 20 variations for **`$2.50` total**.
+- **Character / Creator Swap (`--mode character`)** — Replace the lead subject in dance, POV, or UGC clips while keeping original motion, framing, background, and synced audio.
 
 ---
 
